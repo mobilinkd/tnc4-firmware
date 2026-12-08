@@ -1,20 +1,20 @@
 # KISS ACK Mode (Issue #3) — Research + Implementation Plan
 
 **Status:** PLAN ONLY — no code changes made.
-**Branch:** `feature/ack-mode` (based on `master` @ `5385cc7`, which includes #1 refcounting and #2 TX confirmation)
+**Branch:** `feature/ack-mode` (off `master` @ `5385cc7`, which includes #1 refcounting and #2 TX confirmation)
 **Date:** 2026-12-07
-**Decisions:** settled with Rob 2026-12-07 — see §0.
+**Decisions:** §0. Items 1 and 4 were revised 2026-12-07 after reading the BPQ and Dire Wolf source — see §1.1 for the evidence.
 
 ---
 
-## 0. Decisions (settled, do not re-litigate)
+## 0. Decisions
 
 | # | Question | Decision |
 |---|---|---|
-| 1 | Failure semantics | **Always ACK.** The packet is either sent or it times out; the ACK means "the TNC has disposed of this packet". No NAK. |
+| 1 | Failure semantics | **ACK only when the frame is actually transmitted.** A dropped frame produces no ACK. (Revised — see §1.1. Rob's original "always ACK" is what AXLink does, not what BPQ/Dire Wolf do.) |
 | 2 | Enable/disable toggle | **No toggle, no EEPROM.** Once supported, `0x0C` is always handled as an ACK-mode request. |
 | 3 | High nibble (multi-drop address) | **Echo it back.** Reply command byte = `0x0C \| (received_port << 4)`. |
-| 4 | When to ACK | **Only after the packet has actually been transmitted** — not at `TxResult::SENT`, which fires before `send_tail()` and, for M17, before TXDELAY even starts. See §3.4. |
+| 4 | When to ACK | **When the frame is committed to the transmitter, PTT already on** — the same point Dire Wolf uses. Not at PTT drop. (Revised.) |
 | 5 | Branch base | **Land ACK mode first**, off `master`. Do not wait for digipeater. |
 | 6 | Versioning | **No `KISS_API_VERSION` bump, no `TOCALL` bump.** |
 | 7 | First consumer | **Winlink** (Packet TNC Model: NORMAL or ACKMODE). |
@@ -23,51 +23,80 @@
 
 ## 1. What the feature is
 
-KISS ACK Mode is a host→TNC extension of the KISS command byte where a data frame
-carries a two-byte, host-chosen sequence number and the TNC echoes those two bytes
-back once the frame has been transmitted.
+KISS ACK Mode is a host→TNC extension of the KISS command byte: a data frame carries
+two host-chosen bytes and the TNC echoes them back once the frame has been sent.
 
 Wire format (both directions, FEND-delimited, standard SLIP escaping applies):
 
 ```
-host -> TNC   C0 0C seq_hi seq_lo <AX.25 frame> C0
-TNC  -> host  C0 <0x0C | port<<4> seq_hi seq_lo  C0
+host -> TNC   C0 0C ack0 ack1 <AX.25 frame> C0
+TNC  -> host  C0 <0x0C | port<<4> ack0 ack1   C0
 ```
 
 * Command byte low nibble `0xC` = "data to be transmitted, acknowledgement required".
-* High nibble is the multi-drop TNC address. We echo whatever the host sent.
-* The two sequence bytes are opaque. The TNC does not interpret them, does not
-  transmit them over RF, and returns them unchanged.
+* High nibble is the multi-drop TNC address. We echo what the host sent.
+* The two bytes are **opaque**. BPQ puts its own link-table index in them, low byte
+  first (`kiss.c:1117-1121`: `ACKWORD & 0xff` then `ACKWORD >> 8`); Dire Wolf reads
+  them as `hi<<8 | lo`. Both work only because the TNC echoes them verbatim. Store two
+  bytes; do not normalise, swap, or interpret them.
 * No enable command, no stored state, no EEPROM change. The command byte is the request.
 
-This is the G8BPQ extended-KISS (a.k.a. XKISS) acknowledgement mode, not a Mobilinkd
-invention. Primary sources:
+### 1.1 What "ACK" actually means — the evidence
 
-* G8BPQ, "Multi-Drop KISS operation" (Karl Medcalf WK5M), §"Acknowledgment Mode":
-  <https://packet-radio.net/wp-content/uploads/2017/04/multi-kiss.pdf>
-  — "the special $xC command byte, causing the selected TNC to return an
-  acknowledgment when the frame has been sent"; "the two bytes ... are not
-  transmitted, but are returned to the master by the TNC when the frame is transmitted".
-* Dire Wolf `src/kiss_frame.c` (1.9): `XKISS_CMD_ACKMODE` = 12; parses
-  `kiss_msg[1] << 8 | kiss_msg[2]` as `ackmodeseq`, strips both bytes before the
-  AX.25 parse, and calls `kiss_ackmode_reply()` from `xmit.c::send_one_frame()`
-  after `layer2_send_frame()` returns.
-* F4HWN/AXLink-TNC README (2026): "The host sends `C0 0C hi lo C0`; once the frame
-  has left the TNC the app answers `C0 0C hi lo C0` ... A frame dropped in RX-only
-  mode is answered too, so the host never waits forever."
-* Dire Wolf issue #691 (Nov 2026): ACKMODE shipped in dev/1.9 and is being pushed to
-  HF node operators because hosts otherwise cannot tell when the modem is free.
+This is the load-bearing question, so here is everything the sources actually say.
 
-**Naming:** "XKISS" is overloaded (G8BPQ extended KISS also covers multi-drop, polled
-mode and checksum mode; other projects use XKISS for unrelated vendor extensions).
-Use "KISS ACK mode (G8BPQ ACKMODE, command 0x0C)" in code and docs.
+**BPQ specification** (G8BPQ, "Multi-Drop KISS operation", Karl Medcalf WK5M,
+<https://packet-radio.net/wp-content/uploads/2017/04/multi-kiss.pdf>):
 
-### Why Winlink cares
+> "the special $xC command byte, causing the selected TNC to return an acknowledgment
+> when the frame has been sent ... This allows the master to start his timing
+> parameters (FRACK, etc.) at the time the frame actually left the TNC."
+> "The $aa and $bb ... are not transmitted, but are returned to the master by the TNC
+> when the frame is transmitted."
 
-Winlink Express has a "Packet TNC Model: NORMAL or ACKMODE" setting. In ACKMODE it
-starts T1/FRACK timing when the frame has actually left the TNC instead of guessing
-from when it was written to the serial port. That is the whole value of the feature
-for our first consumer: the ACK is a timing fence, not a delivery proof.
+Nothing about failures. The stated purpose is **queue release / timer start**, not
+delivery.
+
+**BPQ host implementation** — what the ACK is *used for*. In `g8bpq/LinBPQ`:
+
+* Sending a frame that needs an ACK (`KISSHF.c:1282-1296`): prefix `0x?C` with a
+  16-bit link index, **and set `Buffer->Linkptr->L2TIMER = ONEMINUTE`** — "Extend
+  timeout". The host arms a one-minute guard *before* handing the frame to the TNC.
+* Receiving the ACK (`kiss.c:1548-1561`): `if ((Port->RXMSG[0] & 0x0f) == 0x0c)`,
+  read the index, and **restore `LINK->L2TIMER = LINK->L2TIME`**.
+* `kiss.c:1546` comment: "WE DONT SUPPORT ACK REQUIRED FRAMES AS A SLAVE - THEY ARE
+  ONLY ACCEPTED BY TNCS". ACK mode exists for a host driving a TNC.
+
+So BPQ's ACK means: *"the TNC is no longer holding the frame; resume normal link
+timing."* The one-minute guard exists precisely because **the ACK may never come** —
+the protocol is built to tolerate a missing ACK.
+
+**Dire Wolf** (`dev`, 1.9; `CHANGES.md`: "This allows an application to receive
+notification after a packet has been transmitted"):
+
+* Transmit thread (`xmit.c:539`): `ok = wait_for_clear_channel(...)`. If it times out
+  after 60 s, the frame is **discarded at `xmit.c:643-666` and `send_one_frame()` is
+  never called** — so `kiss_ackmode_reply()` never runs. **A dropped frame gets no
+  ACK.** (I got this wrong in the first draft of this plan; the ack call site is
+  unconditional within `send_one_frame`, but the drop path never reaches it.)
+* `send_one_frame()` (`xmit.c:1077-1083`): generate the frame audio
+  (`layer2_send_frame` → `ax25_only_hdlc_send_frame`, start flag + data + FCS + end
+  flag), then `server_send_monitored()`, then `ax25_get_ackmode()` →
+  `kiss_ackmode_reply()`. PTT was already turned on by `xmit_ax25_frames()`, and
+  TXTAIL + `ptt_set(...,0)` happen *after* `send_one_frame()` returns.
+* So Dire Wolf ACKs at: **PTT on, whole frame (including closing flag) already in the
+  transmit audio stream, TXTAIL still pending.** Not at PTT drop, and not at
+  "handed to the driver".
+
+**AXLink-TNC** (F4HWN, 2026) deviates deliberately: "A frame dropped in RX-only mode
+is answered too, so the host never waits forever." That is a host-liveness choice, not
+a protocol requirement, and Dire Wolf does not do it.
+
+**Conclusion.** "ACK mode" means *the TNC has sent the frame* — the point where the
+frame is committed to the transmitter. It is not "the modem acknowledged receipt"
+(that is what the KISS frame itself does at the serial level), not "the frame has
+finished leaving the radio", and not a delivery guarantee. A frame that never goes out
+produces no ACK, and BPQ's one-minute guard is the designed fallback.
 
 ---
 
@@ -81,28 +110,22 @@ for our first consumer: the ACK is a timing fence, not a delivery proof.
 | `Core/TNC/IOEventTask.cpp:604` | `if ((frame->type() & 0x0F) == IoFrame::DATA)` → enqueue to `hdlcOutputQueueHandle`; every other type goes to `kiss::handle_frame()`. |
 | `Core/TNC/Kiss.cpp:70-73` | `default:` in `handle_frame()` → `hdlc::release(frame)`. **A `0x0C` frame is silently discarded today.** |
 | `Core/TNC/HdlcFrame.hpp:56-58` | `IoFrame` carries `tx_completion_queue_`, `tx_result_` (#2) and `ref_count_` (#1). |
-| `Core/TNC/HDLCEncoder.hpp:200-232` | `process()`: `add_fcs()`, CSMA, bit stream, `notify_completion(frame, SENT)` (line 221), `release()`, then `send_tail()`. **SENT is emitted before the closing flag is even queued.** `CSMA_TIMEOUT` at line 207. |
-| `Core/TNC/M17Encoder.cpp:176,200,217` | Notifies SENT right after queueing link setup / packet / LSF. **This is the case Rob called out: M17 would ACK before TXDELAY, preamble, or the frame itself.** |
-| `Core/TNC/AFSKModulator.hpp:74,190-209` | `running_`: `-1` idle, `0` half-buffered, `1` running. `empty()` transitions `0 → -1` when the DAC queue runs dry, then `stop_conversion()` + `ptt_->off()`. |
-| `Core/TNC/Fsk9600Modulator.hpp:115-280` | `State::STOPPED` after the 5-block FIR flush, then `ptt_->off()`. |
-| `Core/TNC/M17Modulator.h:37,180-250` | `State::STOPPED` after `FLUSH_LEN` blocks, then `ptt_->off()`. |
+| `Core/TNC/HDLCEncoder.hpp:200-232` | `process()`: `add_fcs()`, CSMA, bit stream, `notify_completion(SENT)` (line 221), `release()`, then `send_tail()`. SENT is emitted **before** the closing flag is queued. `CSMA_TIMEOUT` at line 207. |
+| `Core/TNC/M17Encoder.cpp:196-202` | `process_packet()`: CSMA → `send_preamble()` → `send_link_setup()` → `send_basic_packet()`/`send_full_packet()` → notify SENT. Note the M17 encoder hands frames to `m17EncoderInputQueueHandle`, and `M17Encoder::encoderTask` (line ~570) is what actually calls `modulator.send()` (~40 ms per 48-byte frame). **So for M17, SENT means "handed to the M17 encoder queue", which can be well before the bits reach the modulator.** |
+| `Core/TNC/M17Encoder.cpp:210-220` | `process_stream()` IDLE LSF: notifies SENT **between** `create_link_setup()` and `send_link_setup()` — the LSF has not even been queued for transmission yet. |
 | `Core/TNC/Digipeater.cpp:52-58` | Working completion consumer: sets `tx_completion_queue(digipeaterQueueHandle)` + `add_ref()`, checks `tx_result() != NONE`, releases. |
 | `Core/TNC/SegmentedBuffer.hpp` | No `erase`/`pop_front`. Payload bytes cannot be removed from a frame once pushed. |
 | `Core/TNC/UsbPort.cpp:176-222`, `SerialPort.cpp:354-420` | `write(data, size, command_byte, timeout)` writes `C0 <cmd> <escaped data> C0`. That is all an ACK needs. |
 | `Core/TNC/PortInterface.cpp:118-131` | `ioport` is a single global that flips to `NullPort` on disconnect. Only one host endpoint (USB CDC or Bluetooth SPP) is open at a time. |
-| `Core/TNC/IOEventTask.cpp:226-242` | Main loop: `osMessageGet(ioEventQueueHandle, 100)`, `continue` on timeout. Where a pending-ACK flush hooks in. |
 
 Consequences:
 
-* Nothing needs to change to *detect* an ACK frame beyond teaching the two port
-  parsers about the port nibble and the two sequence bytes, and teaching
-  `IOEventTask` that `0x0C` is a data frame.
-* The sequence bytes **must** be consumed in the parser. `add_fcs()` hashes the whole
-  payload (`HdlcFrame.hpp:145-151`), so leaving them in corrupts the AX.25 FCS.
-* The reply needs no `IoFrame`: `ioport->write({hi, lo}, 2, 0x0C | port<<4, timeout)`
-  produces exactly the required frame, escaping included.
+* The two sequence bytes **must** be consumed in the parser. `add_fcs()` hashes the
+  whole payload (`HdlcFrame.hpp:145-151`), so leaving them in corrupts the AX.25 FCS.
+* The reply needs no `IoFrame`: `ioport->write(ack, 2, cmd, timeout)` produces exactly
+  the required frame, escaping included.
 * Only one host port is open at a time, so "reply to the host that asked" needs no
-  endpoint routing. A disconnect swaps `ioport` to `NullPort` and the ACK is dropped.
+  endpoint routing.
 
 ---
 
@@ -113,47 +136,39 @@ Consequences:
 Add to `Core/TNC/HdlcFrame.hpp`, next to the TX-confirmation fields:
 
 ```cpp
-uint16_t kiss_ack_seq_{0};
-uint8_t  kiss_port_{0};     // received command-byte high nibble, for the echo
-bool     kiss_ack_{false};
+uint8_t kiss_ack_[2]{0, 0};   // echoed verbatim, never interpreted
+uint8_t kiss_port_{0};        // received command-byte high nibble, for the echo
+bool    kiss_ack_req_{false};
 ```
 
-plus accessors and reset in `clear()`. Cost: ~5 bytes → 8 with padding, x48 frames ≈
-384 B `.bss` worst case (same order as the 240 B added by #2).
+plus accessors and reset in `clear()`. ~4 bytes/frame, x48 ≈ 192 B `.bss`.
 
-Rationale: the ACK request travels with the frame through the modulator. No side
-tables keyed by frame pointer, nothing to desync when the encoder restarts
-(`osMessagePut(hdlcOutputQueueHandle, 0, ...)`) or a frame is dropped by CSMA.
+Two-byte array rather than a `uint16_t`: the field is opaque, and BPQ (low first) and
+Dire Wolf (high first) disagree on which end is which. Echo order must be preserved.
 
 ### 3.2 Sequence + port capture in the two port parsers
 
-In `UsbPort::add_char()` (`Core/TNC/UsbPort.cpp:51`) and `startSerialTask()`
-(`Core/TNC/SerialPort.cpp:112`), in the `WAIT_FRAME_TYPE` state:
+`UsbPort::add_char()` (`Core/TNC/UsbPort.cpp:51`) and `startSerialTask()`
+(`Core/TNC/SerialPort.cpp:112`), `WAIT_FRAME_TYPE` state:
 
 ```cpp
 frame->type(c);                                        // existing
 if ((c & 0x0F) == kiss::FRAME_DATA_ACK) frame->kiss_port((c >> 4) & 0x07);
 ```
 
-Then the first two payload bytes of a `0x0C` frame go to `frame->kiss_ack_seq()`
-instead of `push_back()`. Required because `SegmentedBuffer` cannot drop leading bytes
-and because the FCS is computed over whatever is in the buffer.
-
-Keep the logic in one shared free function so the two copies cannot drift:
+Then the first two payload bytes of a `0x0C` frame go to `frame->kiss_ack_[0..1]`
+instead of `push_back()`. One shared helper so the two copies cannot drift:
 
 ```cpp
-// Kiss.hpp / Kiss.cpp
-// Returns false if the frame must be dropped.
+// Kiss.hpp / Kiss.cpp -- returns false if the frame must be dropped.
 bool push_kiss_payload(hdlc::IoFrame* frame, uint8_t c, uint8_t& ack_bytes);
 ```
 
-Rules:
-* `ack_bytes` is a parser-local counter, reset at each FEND.
-* A `0x0C` frame that ends with `ack_bytes < 2` is dropped (`release`, debug log).
-* Sequence is assembled big-endian: `seq_hi` first.
+* `ack_bytes` is parser-local, reset at each FEND.
+* A `0x0C` frame ending with `ack_bytes < 2` is dropped (`release`, debug log).
 * Any high nibble is accepted and echoed (decision 3).
 
-### 3.3 Route `0x0C` into the TX queue
+### 3.3 Route `0x0C` into the TX queue, with a completion
 
 `Core/TNC/IOEventTask.cpp:604`:
 
@@ -162,108 +177,74 @@ bool is_data = (frame->type() & 0x0F) == IoFrame::DATA
             || frame->type() == kiss::FRAME_DATA_ACK;
 ```
 
-No refcount change is needed here — the ACK does not ride on the frame pointer
-(§3.4). If the modulator queue rejects the frame (`osMessagePut != osOK`), queue the
-ACK immediately as "disposed" instead of dropping it, per decision 1.
-
-### 3.4 Deferring the ACK until the packet has been transmitted
-
-This cannot be done with `TxResult::SENT`. Three facts:
-
-1. `HDLCEncoder::process()` notifies SENT **before** `send_tail()` (the closing flag).
-2. SENT fires while up to a full DAC buffer of audio is still queued and unplayed.
-3. `M17Encoder::process_packet()` notifies SENT before TXDELAY, preamble and link setup
-   have been played — an ACK there can arrive hundreds of ms before the packet starts.
-
-So the ACK needs a *true* end-of-transmission signal, and it needs it without blocking
-the encoder. The encoder is the only consumer of the 8-deep `hdlcOutputQueueHandle`;
-blocking it for a whole frame duration back-pressures `IOEventTask`, whose
-`osMessagePut(..., osWaitForever)` would then stall RF→host forwarding.
-
-**Design: poll the modulator's drain state from the IO task.**
-
-`Modulator` gains one accessor:
+For an ACK-mode frame, arm the completion path exactly as the digipeater does:
 
 ```cpp
-virtual bool tx_active() const = 0;     // true while audio is still being played out
+hdlc::add_ref(frame);
+frame->tx_completion_queue(ioEventQueueHandle);
 ```
 
-Implementations, straight from each modulator's existing state:
-* `AFSKModulator`: `running_ >= 0` (idle is `-1`, set in `empty()` once both halves drain).
-* `Fsk9600Modulator`: `state != State::STOPPED` (STOPPED after the 5-block FIR flush).
-* `M17Modulator`: `state != State::STOPPED` (STOPPED after `FLUSH_LEN` blocks).
+The IO task becomes the completion consumer for host frames, so the ACK wakes it
+immediately instead of waiting on a poll. If the modulator queue rejects the frame
+(`osMessagePut != osOK`), release twice (encoder ref + completion ref) and send no ACK
+per decision 1.
 
-Mark the underlying members `volatile` — `running_` and both `State` members are
-written in the DAC ISR and are only read from a task by luck today.
+### 3.4 The ACK trigger
 
-New small module `Core/TNC/KissAck.hpp` / `.cpp`:
+Dire Wolf ACKs after the frame — closing flag included — has been pushed into the
+transmit stream with PTT on. Our equivalent point:
+
+**HDLC path.** `HDLCEncoder::process()` already has everything; it just notifies one
+step too early. Move the notification after `send_tail()`:
 
 ```cpp
-namespace mobilinkd::tnc::kiss {
-
-struct PendingAck { uint16_t seq; uint8_t port; uint8_t result; };
-
-void queue_ack(const hdlc::IoFrame& frame, hdlc::TxResult result); // called by encoders
-void flush_acks_if_idle();       // called from IOEventTask; writes C0 <cmd> hi lo C0
-bool acks_pending();             // lets IOEventTask shorten its wait
-
-}
+for (auto c : *frame) send(c);
+send_tail();                                  // closing flag
+notify_completion(frame, TxResult::SENT);
+release(frame);
 ```
 
-* Ring of 8 `PendingAck`, guarded by `taskENTER_CRITICAL` (written by the encoder
-  task, read by the IO task).
-* `queue_ack()` is called from a single shared helper used by both encoders' existing
-  `notify_completion()`, so HDLC and M17 behave identically:
+That is the whole change. PTT is on (the first `send()` turned it on), the CSMA wait
+already succeeded, and the complete frame including the closing flag is committed to
+the modulator. This is at or after Dire Wolf's point, never before. No modulator
+changes, no new interface, no polling, no ring buffer.
 
-```cpp
-void notify_completion(IoFrame* frame, TxResult result) {
-    if (frame->kiss_ack()) kiss::queue_ack(*frame, result);          // new
-    auto q = frame->tx_completion_queue();
-    if (q) { frame->tx_result(result); osMessagePut(q, reinterpret_cast<uint32_t>(frame), 0); }
-}
-```
+**M17 path.** Do not pretend. `process_packet()` notifies when the frame has been
+handed to `m17EncoderInputQueueHandle`, and `encoderTask` is what feeds the modulator
+(~40 ms per frame), with TXDELAY inside the first `modulator.send()`. So M17 cannot
+share the HDLC trigger without propagating the ack request into the synthesized M17
+frames and notifying from `encoderTask`. `process_stream()` is worse: it notifies
+between `create_link_setup()` and `send_link_setup()`.
 
-* `flush_acks_if_idle()` returns immediately if `getModulator().tx_active()`, else
-  drains the whole ring in order. Draining the whole ring is correct: every entry's
-  bits were handed to the modulator before the idle state was observed, and idle means
-  every queued bit has been played out.
-* Ring full (a burst of more than 8 ACK-mode frames): `queue_ack()` spins on
-  `osDelay(1)` until the IO task drains. Bounded, self-correcting, never acks early.
-
-`IOEventTask` main loop:
-
-```cpp
-kiss::flush_acks_if_idle();
-osEvent evt = osMessageGet(ioEventQueueHandle, kiss::acks_pending() ? 2 : 100);
-```
-
-Latency: ≤2 ms after the audio ends, versus 100 ms if the wait were left alone. No ISR
-plumbing, no new task, no new queue, no change to the completion path the digipeater
-uses.
-
-**Why not the alternatives:**
-* *Block in the encoder until idle* — stalls the modulator queue and back-pressures the
-  IO task during every frame; also destroys the back-to-back preamble optimisation.
-* *Post from the DAC ISR* — the drain point is interrupt context, and `ioport->write()`
-  reaches USB CDC and UART drivers. Non-starter.
-* *Use `TxResult::SENT`* — exactly the bug Rob flagged for M17.
-
-**CSMA timeout / abort:** nothing was (fully) transmitted, so the entry flushes on the
-next loop pass as "disposed". Per decision 1 that is the correct ACK.
+Recommendation: **implement ACK mode on the HDLC path and document M17 as
+unsupported** (a `0x0C` frame in M17 mode is transmitted as plain data, no ACK). Winlink
+is AX.25/HDLC; nothing in the field sends KISS ACK frames to an M17 modem. If Rob wants
+M17 parity, it is a separate, larger change (see §6).
 
 ### 3.5 What the ACK means on the wire
 
-"The TNC is finished with this frame": transmitted, CSMA-timed-out, aborted by a
-disconnect, or rejected before it reached the modulator. It is **not** RF confirmation
-— no receiver ack, no retry, no delivery proof. Document it that way so nobody builds
-a protocol on the wrong assumption.
+"The TNC has committed this frame to the transmitter." It is **not** RF confirmation,
+not a delivery guarantee, and not "the frame has finished playing out" — PTT is still
+on and TXTAIL is still to come when the ACK goes back. Document it exactly that way,
+because the difference matters the moment someone tries to build retries on it.
 
-### 3.6 Echoing the port nibble
+### 3.6 Dropped frames
 
-Reply command byte is `0x0C | (kiss_port_ << 4)`, where `kiss_port_` is the nibble from
-the request. Mobilinkd has one radio port, so this exists only for hosts that believe
-they are talking to TNC address *n* in a multi-drop lash-up. Never echo the full
-received byte — the request may have carried other bits.
+No ACK. Specifically: `TxResult::CSMA_TIMEOUT` (10 s of channel-busy in
+`do_csma()`), a frame rejected by the modulator queue, and a frame discarded by an
+encoder restart. Match Dire Wolf and BPQ, which both leave the host to its own guard
+timer (BPQ arms a one-minute one before sending).
+
+The one known risk: if Winlink has no guard timer, a dropped frame hangs the session
+until the operator intervenes. That is testable on the bench with Winlink (T7) and, if
+it turns out to hang, the fix is a documented deviation — ACK the drop — not a silent
+change. Note AXLink already made that choice for exactly this reason.
+
+### 3.7 Echoing the port nibble
+
+Reply command byte is `0x0C | (kiss_port_ << 4)`. Never echo the full received byte —
+it may carry other bits. Mobilinkd has one radio port; this exists only for hosts that
+believe they are addressing TNC *n* on a multi-drop line.
 
 ---
 
@@ -271,92 +252,96 @@ received byte — the request may have carried other bits.
 
 ### T1 — ACK state on `IoFrame`, protocol constant
 * `Core/TNC/Kiss.hpp`: `const uint8_t FRAME_DATA_ACK = 0x0C;`
-* `Core/TNC/HdlcFrame.hpp`: `kiss_ack_`, `kiss_ack_seq_`, `kiss_port_` + accessors,
+* `Core/TNC/HdlcFrame.hpp`: `kiss_ack_[2]`, `kiss_port_`, `kiss_ack_req_` + accessors,
   reset in `clear()`
-* Verify: Debug build; `arm-none-eabi-size` delta ≈ +400 B bss
+* Verify: Debug build; `arm-none-eabi-size` delta ≈ +192 B bss
 
 ### T2 — Parser capture (USB + serial)
 * `Core/TNC/Kiss.hpp` / `Kiss.cpp`: `push_kiss_payload()` helper
 * `Core/TNC/UsbPort.cpp:51-105`, `Core/TNC/SerialPort.cpp:112-230`: port nibble
-  capture, 2-byte diversion, drop frames with fewer than 2 seq bytes
-* Verify: build; a plain `0x00` frame is byte-identical on air (no regression)
+  capture, 2-byte diversion, drop frames with fewer than 2 ack bytes
+* Verify: build; a plain `0x00` frame is byte-identical on air
 
-### T3 — Route `0x0C` into the TX queue
+### T3 — Route `0x0C` and arm completion
 * `Core/TNC/IOEventTask.cpp:601-619`: `is_data` gate includes `FRAME_DATA_ACK`;
-  queue a "disposed" ACK if the modulator queue rejects the frame
+  `add_ref` + `tx_completion_queue(ioEventQueueHandle)` for ACK frames; double release
+  and no ACK on enqueue failure
 
-### T4 — Modulator drain visibility
-* `Core/TNC/Modulator.hpp`: `virtual bool tx_active() const = 0;`
-* `AFSKModulator.hpp`, `Fsk9600Modulator.hpp`, `M17Modulator.h`: implement; mark the
-  state members `volatile`
-* Verify: build all three modem types; no change to DAC behaviour
+### T4 — Move the HDLC completion to the commit point
+* `Core/TNC/HDLCEncoder.hpp:220-223`: `send_tail()` before `notify_completion()`,
+  `release()` last
+* Verify: existing digipeater completion path unaffected (it only sees the event later)
 
-### T5 — `KissAck` module + encoder hook + IO-task flush
-* New `Core/TNC/KissAck.hpp` / `KissAck.cpp`, registered in `cmake/tnc/`
-* `HDLCEncoder.hpp:226-232` and `M17Encoder.h:92` `notify_completion()`: call the
-  shared `queue_ack()`
-* `IOEventTask.cpp` main loop: `flush_acks_if_idle()` + adaptive wait
-* Verify: 3-byte reply on the wire after PTT drops, not before
+### T5 — Emit the ACK on completion
+* `Core/TNC/IOEventTask.cpp`, top of the frame branch: on `tx_result() != NONE`, if
+  `SENT && kiss_ack_req_` write `ioport->write(ack, 2, 0x0C | port<<4, 6)`; otherwise
+  debug-log and write nothing; release the completion ref
+* Verify: 3-byte reply on the wire while the frame is still transmitting
 
 ### T6 — Documentation
 * `docs/kiss-ack-mode.md` (no protocol doc exists on `master`). Merge into
   `docs/config-app-requirements.md` if/when the digipeater branch lands.
-* Content: wire format, opaque seq, port echo, no toggle, "ACK = disposed, not RF
-  confirmation", CSMA-timeout behaviour, Winlink ACKMODE setting.
+* Content: wire format; opaque ack bytes; port echo; no toggle; ACK = committed to
+  transmitter, PTT still on; no ACK on drop and the host-side guard that makes that
+  safe; M17 unsupported; Winlink ACKMODE setting.
 
 ### T7 — Host-side test tooling (pyserial)
 * `tools/kiss_ack_test.py`:
-  * single frame → exactly one ACK, correct seq, correct command byte
-  * 5 back-to-back frames → 5 ACKs, in order, all after PTT drops
-  * seq `0x00C0`, `0x00DB` → verified through FEND/FESC escaping
+  * single frame → exactly one ACK, correct bytes, correct command byte
+  * ACK arrives while the frame is still being transmitted (timestamp between PTT-on
+    and frame end)
+  * 5 back-to-back frames → 5 ACKs, in order
+  * ack bytes `0xC0`, `0xDB` → verified through FEND/FESC escaping
   * plain `0x00` frame → no ACK
   * high nibble 0x2 → reply command byte `0x2C`
-  * frame dropped by CSMA (hold DCD with RF input, or set `ppersist=0`) → ACK still
-    arrives, after the preceding frame's audio ends
+  * CSMA timeout (hold DCD with RF input, or `ppersist=0`) → **no ACK**, and the TNC
+    recovers cleanly for the next frame
   * disconnect mid-TX → no hang, pool returns to capacity
   * 500 ACK-mode frames → `ioFramePool` back to full, no leaks
-* Timing assertion: ACK timestamp ≥ frame end, not at hand-off.
 
 ### T8 — Hardware verification
-* TNC4 bench, AFSK1200 and FSK9600, plus an M17 pass (the M17 case is what proves
-  decision 4).
+* TNC4 bench, AFSK1200 and FSK9600.
 * Neighbouring receiver decodes the frame when an ACK is returned (the ACK write must
-  not perturb TX).
-* Winlink Express with Packet TNC Model = ACKMODE: connect, exchange, confirm T1
-  behaviour and no spurious timeouts.
+  not perturb TX — it happens mid-frame now).
+* Winlink Express with Packet TNC Model = ACKMODE: connect, exchange, confirm timing
+  behaviour and, specifically, what Winlink does when a frame is dropped (does it hang
+  or retry?). That answer decides §3.6.
 
 ---
 
 ## 5. Risks / pitfalls
 
-1. **FCS corruption if seq bytes are not stripped** — strip at parse time (§3.2).
+1. **FCS corruption if the ack bytes are not stripped** — strip at parse time (§3.2).
 2. **Port nibble is destroyed today** by `frame->source(frame->source() & 7)`; capture
-   it at `WAIT_FRAME_TYPE`, do not try to recover it later.
-3. **`tx_active()` is read from a task, written in the DAC ISR.** Mark the state
-   members `volatile`; do not wrap a whole frame in a critical section.
-4. **Ring overflow must block**, not drop and not ack early.
-5. **`ioEventQueueHandle` is 16 deep** and shared with RF frames and commands. This
-   design does not post ACK traffic to it (poll-based), so no new pressure. The 2 ms
-   wait applies only while an ACK is pending.
-6. **Adaptive wait touches watchdog cadence** (`IOEventTask.cpp:227-232`). A shorter
-   wait refreshes more often, never less. Safe.
+   at `WAIT_FRAME_TYPE`, do not try to recover it later.
+3. **Do not ack from the encoder or the ISR.** `ioport->write()` takes a mutex and
+   reaches USB CDC / UART drivers. It now runs mid-transmission, in the IO task.
+4. **Ack byte order is not ours to normalise.** Echo `ack0`, `ack1` in received order.
+5. **Double release on enqueue failure** in `IOEventTask` — the extra `add_ref` leaks a
+   frame from a 48-entry pool if the modulator queue rejects the frame.
+6. **`ioEventQueueHandle` is 16 deep** and shared with RF frames and commands.
+   `notify_completion()` posts with a 0-tick timeout, so a full queue silently eats the
+   ACK. This is the first design that adds ACK traffic to that queue. If stress testing
+   shows drops, raise the depth (main.c `osMessageQStaticDef(ioEventQueue, 16, ...)`).
 7. **Encoder restart** (`osMessagePut(hdlcOutputQueueHandle, 0, ...)` on modem change)
-   drops queued frames with no notification → their ACKs would never be queued. Sweep
-   on reset, or accept the loss (see §6).
-8. **Back-to-back bursts** produce one idle transition for several frames; all their
-   ACKs flush together, in order, after the last frame. Correct, and worth a test.
-9. **Do not write the ACK from the encoder or the DAC ISR.** IO task only.
-10. **No `TOCALL` / `KISS_API_VERSION` change** per decision 6 — do not "helpfully"
-    bump them; it would collide with the unmerged digipeater branch.
+   drops queued frames with no completion → no ACK. Accept (decision 1); the host's
+   guard timer covers it.
+8. **Back-to-back frames**: frame N's ACK is emitted after frame N's closing flag while
+   frame N+1 is already being queued. Correct and cheap, but test it.
+9. **No `TOCALL` / `KISS_API_VERSION` change** per decision 6.
+10. **M17 is not covered** by this design; do not let a `0x0C` frame silently ACK early
+    in M17 mode (see §6.1).
 
 ---
 
-## 6. Residual questions (minor, answer during implementation)
+## 6. Residual questions
 
-1. Frames dropped **before** the encoder sees them (modulator queue full, frame pool
-   exhausted): plan is to queue a "disposed" ACK (consistent with decision 1). Confirm.
-2. Encoder **reset / modem-type change** with frames still queued: sweep the queue and
-   ACK them "disposed", or leave them to the host timeout? Plan: sweep.
-3. Digipeater completions still fire at `TxResult::SENT` (early). Leave as-is for now
-   (out of scope, the digi only uses it to release a reference), or defer those to the
-   drain in the same change? Plan: leave as-is and note it.
+1. **M17:** implement ACK mode for HDLC only and document M17 as unsupported
+   (recommended), or do the extra work to propagate the ack request into the M17
+   frame path and notify from `M17Encoder::encoderTask`? The second option also fixes
+   the `process_stream()` early-notify.
+2. **Winlink's behaviour on a dropped frame** (§3.6): if the bench test shows Winlink
+   hanging forever with no ACK, add a documented deviation that ACKs drops (AXLink's
+   choice) rather than shipping a protocol that can wedge the host.
+3. **Digipeater completions** still fire at SENT. After T4 they fire after
+   `send_tail()`, which is harmless (the digi only releases a ref). No further action.
