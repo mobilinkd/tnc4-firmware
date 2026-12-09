@@ -18,7 +18,7 @@
 | 5 | Branch base | **Land ACK mode first**, off `master`. Do not wait for digipeater. |
 | 6 | Versioning | **No `KISS_API_VERSION` bump, no `TOCALL` bump.** |
 | 7 | First consumer | **Winlink** (Packet TNC Model: NORMAL or ACKMODE). |
-| 8 | Modem coverage | **All modes.** HDLC (AFSK1200/FSK9600) and **M17 packet mode only**. M17 voice-stream frames get no ACK. |
+| 8 | Modem coverage | **All modes.** HDLC (AFSK1200/FSK9600) plus all M17 modes: basic packet, encapsulated packet and voice stream. |
 
 ---
 
@@ -38,8 +38,9 @@ TNC  -> host  C0 <0x0C | port<<4> ack0 ack1   C0
 * High nibble: multi-drop TNC address on a conventional TNC. **In M17 mode the firmware
   uses the high nibble as the frame-type selector** — `M17Encoder::run()` switches on
   `frame->source()`: 0x00 basic packet, 0x10 encapsulated packet, 0x20 voice stream.
-  So `0x0C` is an M17 basic packet, `0x1C` an encapsulated packet, `0x2C` voice.
-  Echoing the nibble keeps that meaning in the reply.
+  So `0x0C` is an M17 basic packet, `0x1C` an encapsulated packet, `0x2C` voice. All
+  three are ACK-capable (decision 8). Echoing the nibble keeps that meaning in the
+  reply.
 * The two bytes are **opaque**. BPQ puts its own link-table index in them, low byte
   first (`kiss.c:1117-1121`: `ACKWORD & 0xff` then `ACKWORD >> 8`); Dire Wolf reads
   them as `hi<<8 | lo`. Both work only because the TNC echoes them verbatim. Store two
@@ -141,7 +142,7 @@ in `M17Encoder::do_csma()` (1000 × 40 ms). Those bounds must actually hold — 
 | `Core/TNC/HDLCEncoder.hpp:158-180` | `do_csma()`: `while (counter < 1000) { osDelay(slot_time_ * 10); counter += slot_time_; ... }` — with `slot_time_ == 0` the counter never advances and the loop **never times out**. |
 | `Core/TNC/M17Encoder.cpp:158-202` | `process_packet()`: CSMA → `send_preamble()` → `send_link_setup()` → `send_basic_packet()`/`send_full_packet()` → notify SENT. **Notifies SENT on every path**, including the `State::ACTIVE` protocol-violation drop and the bad-state default, which queue nothing. |
 | `Core/TNC/M17Encoder.cpp:530-560` | `M17Encoder::run()` dispatches on `frame->source()`: 0x00 basic packet, 0x10 encapsulated packet, 0x20 voice stream, anything else released. |
-| `Core/TNC/M17Encoder.cpp:205-245, 380-400` | Voice stream: `process_stream()` notifies the LSF before it is queued and never notifies audio frames; `send_stream()` re-uses the caller's frame and moves ownership to `encoderTask`. **Out of scope per decision 8** — and the reason §3.3 avoids the refcount design. |
+| `Core/TNC/M17Encoder.cpp:205-245, 380-400` | Voice stream: `process_stream()` notifies the LSF before it is queued (`create_link_setup()` → notify → `send_link_setup()`) and never notifies audio frames; `send_stream()` re-uses the caller's frame after `frame->clear()`, rebuilds it in place and moves ownership to `encoderTask`, which is the only commit point for audio frames. |
 | `Core/TNC/Digipeater.cpp:52-58` | Completion consumer: sets `tx_completion_queue(digipeaterQueueHandle)` + `add_ref()`, checks `tx_result() != NONE`, releases. |
 | `Core/TNC/SegmentedBuffer.hpp` | No `erase`/`pop_front`. Payload bytes cannot be removed from a frame once pushed. |
 | `Core/TNC/UsbPort.cpp:176-222`, `SerialPort.cpp:354-420` | `write(data, size, command_byte, timeout)` writes `C0 <cmd> <escaped data> C0`. That is all an ACK needs. |
@@ -216,13 +217,13 @@ Routing only. **The ACK does not ride on the frame pointer.** No `add_ref`, no
 `tx_completion_queue`, no completion consumer in the IO task.
 
 Why not the refcount design: it requires every path that arms a completion to emit
-exactly one. M17 voice-stream frames never emit one (`process_stream()` notifies the
-LSF, never the audio frames; `send_stream()` moves ownership downstream), so a `0x2C`
-ACK-mode frame would leak a reference and eventually starve the 48-frame pool —
-silently, and only after enough packets. Since decision 8 scopes M17 to packet mode,
-avoiding that would need modem-type and frame-type coupling in `IOEventTask` purely to
-prevent a leak. A small ring in the kiss layer costs a few bytes and has no ownership
-semantics at all.
+exactly one, and M17 has three commit points — `process_packet()`, the LSF branch of
+`process_stream()`, and `encoderTask` for voice-stream audio frames. Each would need
+its own `add_ref`/release pairing, and `encoderTask` is a static task that would have
+to be handed the completion queue and release the reference itself. A miss leaks a
+pool frame silently out of 48, so it fails late and looks like an unrelated bug. A
+small ring in the kiss layer costs a few bytes, carries no ownership semantics, and
+works identically at all three commit points.
 
 The ack bytes are copied out of the frame at the commit point and posted to the ring
 (§3.4); the frame is released exactly as it is today.
@@ -257,9 +258,23 @@ protocol-violation path and the `default:` bad-state path fall through to
 `notify_completion(SENT)` while queueing **nothing** — report `TxResult::ABORTED`
 there, and nothing is posted.
 
-**M17 voice stream (0x2)** — untouched (decision 8). `process_stream()` neither
-notifies nor posts, so a `0x2C` frame is transmitted as ordinary voice data with no
-reply. Document it: in M17 mode only high nibbles 0x0 and 0x1 produce ACKs.
+**M17 voice stream (0x2)** — two commit points, two fixes:
+
+* LSF frame (`process_stream()` IDLE, 30-byte payload): today it notifies SENT
+  *between* `create_link_setup()` and `send_link_setup()`, so the ACK would fire before
+  the LSF was queued. Move the notify to after `send_link_setup()`, then take the ack,
+  release, post — the same tail as HDLC.
+* Audio frames (24/26-byte payload, `process_stream()` ACTIVE): `send_stream()` re-uses
+  the caller's `IoFrame`, calls `frame->clear()` and rebuilds it in place, then moves
+  ownership to `encoderTask`. The commit point is `encoderTask`, after the
+  `for (c : *frame) modulator.send(c)` loop. `send_stream()` must take the ack info
+  before `clear()` and restore it after the rebuild or it is silently lost;
+  `encoderTask` then takes it, releases the frame and posts. Internal frames
+  (preamble, LSF, packet sub-frames) carry `req == false`, so that single hook cannot
+  double-post an ACK already sent by `process_packet()` or `process_stream()`.
+
+All three M17 paths therefore ACK exactly once, at the point the frame's bits are
+committed and the buffer returns to the pool.
 
 **Rejected frames** — never ACK: CSMA timeout (both encoders), a frame rejected by the
 modulator queue, a frame dropped by an encoder reset
@@ -339,12 +354,18 @@ gets a `0x1C` reply.
   `take_ack()` → `release()` → `post_tx_ack()`
 * Verify: digipeater completion path unaffected
 
-### T6 — M17 packet-mode trigger
-* `Core/TNC/M17Encoder.cpp:158-202`: `ABORTED` instead of `SENT` on the
-  protocol-violation and bad-state drops; same take/release/post ordering on the
+### T6 — M17 triggers (all modes)
+* `Core/TNC/M17Encoder.cpp:158-202` (`process_packet`): `ABORTED` instead of `SENT` on
+  the protocol-violation and bad-state drops; take/release/post ordering on the
   success path
-* `process_stream()` untouched (decision 8)
-* Verify: `0x0C` and `0x1C` ACK exactly once; `0x2C` never ACKs; pool intact
+* `Core/TNC/M17Encoder.cpp:205-222` (`process_stream` LSF): notify after
+  `send_link_setup()`, then take/release/post
+* `Core/TNC/M17Encoder.cpp` (`send_stream`): take the ack before `clear()`, restore it
+  after the rebuild so `encoderTask` can post it
+* `Core/TNC/M17Encoder.cpp:566-585` (`encoderTask`): take, release, post after the
+  `modulator.send()` loop
+* Verify: `0x0C`, `0x1C` and `0x2C` each ACK exactly once; internal frames never ACK;
+  pool intact across all three modes
 
 ### T7 — Emit the ACK
 * `Core/TNC/IOEventTask.cpp`: `CMD_KISS_ACK` case + top-of-loop `drain_tx_acks()`
@@ -362,7 +383,7 @@ gets a `0x1C` reply.
   `docs/config-app-requirements.md` if/when the digipeater branch lands.
 * Content: wire format; opaque ack bytes; port echo and its M17 meaning; no toggle;
   **ACK = accepted, committed, buffer free — not on the air**; no ACK on drop and the
-  host-side guard that makes that safe; M17 packet-only; Winlink ACKMODE setting.
+  host-side guard that makes that safe; all three M17 modes; Winlink ACKMODE setting.
 
 ### T10 — Host-side test tooling (pyserial)
 * `tools/kiss_ack_test.py`:
@@ -377,8 +398,8 @@ gets a `0x1C` reply.
 
 ### T11 — Hardware verification
 * TNC4 bench, AFSK1200 and FSK9600.
-* M17: basic packet (0x0C) and encapsulated packet (0x1C) ACK once; voice (0x2C) never
-  ACKs; pool intact.
+* M17: basic packet (0x0C), encapsulated packet (0x1C) and voice stream (0x2C) each ACK
+  exactly once; pool intact across all three.
 * Neighbouring receiver decodes the frame when an ACK is returned.
 * Winlink Express with Packet TNC Model = ACKMODE: connect, exchange, confirm
   behaviour, and specifically what Winlink does when a frame is dropped (hang or
@@ -408,9 +429,13 @@ gets a `0x1C` reply.
    `CMD_KISS_ACK` token can be lost; the top-of-loop drain covers that case, which is
    why the token is not the only path.
 9. **Encoder restart** drops queued frames with no notification → no ACK, by design.
-10. **M17 voice frames never ACK** (decision 8). Say so loudly in the docs, or a `0x2C`
-    sender will assume ACK mode is broken.
-11. **No `TOCALL` / `KISS_API_VERSION` change** per decision 6.
+10. **`send_stream()` calls `frame->clear()` on the caller's frame.** Take the ack
+    fields before that call and restore them after the rebuild, or a voice-stream ACK
+    disappears silently — no ACK, no error.
+11. **`encoderTask` is the only commit point for voice-stream frames.** Do not post
+    from `send_stream()`: the buffer is still owned by the encoder task there, so the
+    ACK would claim "buffer free" while it is not.
+12. **No `TOCALL` / `KISS_API_VERSION` change** per decision 6.
 
 ---
 
