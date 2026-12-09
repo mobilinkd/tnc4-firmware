@@ -201,8 +201,8 @@ bool push_kiss_payload(hdlc::IoFrame* frame, uint8_t c, uint8_t& ack_bytes);
 * `ack_bytes` is parser-local, reset at each FEND.
 * A `0x0C` frame ending with `ack_bytes < 2` is dropped (`release`, debug log).
 * Any high nibble is accepted and echoed (decision 3). In M17 mode the nibble is the
-  frame-type selector, so 0x0/0x1 reach the packet path and 0x2 reaches voice, which
-  never ACKs.
+  frame-type selector: 0x0/0x1 reach the packet path, 0x2 reaches voice, and all three
+  ACK (decision 8).
 
 ### 3.3 Routing and the ACK carrier
 
