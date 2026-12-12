@@ -246,4 +246,12 @@ void add_ref(IoFrame* frame);
 IoFrame* acquire(void);
 IoFrame* acquire_wait(void);
 
+/**
+ * Acquire a frame without blocking.  Returns nullptr when the pool is
+ * empty.  Use this where spinning would be worse than dropping the frame
+ * (e.g. the M17 stream path, which still holds the host frame while it
+ * needs an air frame).
+ */
+IoFrame* try_acquire(void);
+
 }}} // mobilinkd::tnc::hdlc

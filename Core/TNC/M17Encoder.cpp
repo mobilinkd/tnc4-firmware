@@ -235,30 +235,39 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
             // todo: check for stream frame type.
             if (!back2back) send_preamble();
             create_link_setup(frame, type);
-            notify_completion(frame, tnc::hdlc::TxResult::SENT);
+            // Queue the LSF first, then report the real result and release the
+            // host frame.  Enter ACTIVE only when the LSF made it out; the old
+            // order reported SENT before the LSF was even attempted.
+            bool ok = send_link_setup();
+            notify_completion(frame, ok ? tnc::hdlc::TxResult::SENT
+                                        : tnc::hdlc::TxResult::ABORTED);
             release(frame);
-            send_link_setup();
-            state = State::ACTIVE;
+            if (ok) state = State::ACTIVE;
         } else {
             WARN("Unexpected LSF frame size = %u", frame->size());
             release(frame);
         }
         break;
     case State::ACTIVE:
-        if (frame->size() == 24)
         {
-            send_stream(frame, type);   // Consumes frame.
-        }
-        else if (frame->size() == 26)
-        {
-            // Old-style frame with trailing CRC.
-            frame->resize(24);
-            send_stream(frame, type);
-        }
-        else
-        {
-            WARN("Unexpected AUDIO frame size = %u", frame->size());
-            release(frame);             // Ignore it.
+            bool ok = true;
+            if (frame->size() == 24)
+            {
+                ok = send_stream(frame, type);  // Leaves the host frame alone.
+            }
+            else if (frame->size() == 26)
+            {
+                // Old-style frame with trailing CRC.
+                ok = frame->resize(24) && send_stream(frame, type);
+            }
+            else
+            {
+                WARN("Unexpected AUDIO frame size = %u", frame->size());
+                ok = false;
+            }
+            notify_completion(frame, ok ? tnc::hdlc::TxResult::SENT
+                                        : tnc::hdlc::TxResult::ABORTED);
+            release(frame);
         }
         break;
     case State::INACTIVE:
@@ -412,12 +421,14 @@ bool M17Encoder::send_packet_frame(
 bool M17Encoder::send_stream(tnc::hdlc::IoFrame* frame, FrameType)
 {
     using tnc::hdlc::release;
-    // Caller transferred ownership: release the host frame on any
-    // early exit (Commit 2 restructures this to a separate air frame).
+
+    // The host frame is only read here.  process_stream() keeps ownership and
+    // releases it once the air frame has been queued, so a 24-byte voice frame
+    // returns its chunk to the pool immediately instead of after ~40ms of
+    // modulator output.
     if (frame->size() < 6 || frame->size() - 6 != 18)
     {
         WARN("M17 stream frame size %u out of range", frame->size());
-        release(frame);
         return false;
     }
     // Construct LICH.
@@ -432,7 +443,10 @@ bool M17Encoder::send_stream(tnc::hdlc::IoFrame* frame, FrameType)
     std::array<uint8_t, 18> data;
     std::copy(it, frame->end(), data.begin());
 
-    if (data[0] & 0x80) state = State::IDLE; // EOS
+    // EOS is host data: the 16-bit stream frame number is host-owned and is
+    // never generated or validated here -- only its MSB (the end-of-stream
+    // flag) is inspected, to decide whether to append EOT_SYNC.
+    bool eos = (data[0] & 0x80) != 0;
 
     auto encoded = conv_encode(data);
     puncture_bytes(encoded, stream_payload, P2);
@@ -441,20 +455,38 @@ bool M17Encoder::send_stream(tnc::hdlc::IoFrame* frame, FrameType)
     interleaver.interleave(m17_frame);  // Interleave entire frame.
     randomizer(m17_frame);              // Randomize entire frame.
 
-    frame->clear();                     // Re-use existing frame.
-    bool ok = append(frame, m17::STREAM_SYNC);
-    ok = append(frame, m17_frame) && ok;
-    if (state == State::IDLE)
+    // A dedicated air frame.  Non-blocking: the host frame is still held, so
+    // waiting for the pool here would spin the encoder at Normal priority
+    // while audioInputTask and modulatorTask (both AboveNormal) run and the
+    // KISS parsers keep allocating.  Drop and report instead.
+    auto air = tnc::hdlc::try_acquire();
+    if (air == nullptr)
     {
-        ok = append(frame, m17::EOT_SYNC) && ok;
+        WARN("M17 frame pool empty; dropping stream frame");
+        return false;
     }
+
+    bool ok = append(air, m17::STREAM_SYNC);
+    ok = append(air, m17_frame) && ok;
+    if (eos) ok = append(air, m17::EOT_SYNC) && ok;
     if (!ok)
     {
-        release(frame);
+        release(air);
         WARN("M17 failed to build stream frame");
         return false;
     }
-    return queue_air_frame(frame, "stream frame");
+
+    bool queued = queue_air_frame(air, "stream frame");
+
+    // The stream is over on this side as soon as EOS was seen, whether or not
+    // the final frame reached the queue.  Entering IDLE lets the next LSF
+    // start a new stream; a queue failure is reported to the caller (ABORTED)
+    // rather than swallowed, because the host's next audio frame -- if it
+    // sends one instead of an LSF -- will be dropped with no transmission at
+    // all.
+    if (eos) state = State::IDLE;
+
+    return queued;
 }
 
 void M17Encoder::create_link_setup(tnc::hdlc::IoFrame* frame, FrameType type)
