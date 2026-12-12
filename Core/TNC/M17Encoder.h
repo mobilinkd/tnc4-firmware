@@ -93,7 +93,7 @@ private:
     }
 
     void process_packet(tnc::hdlc::IoFrame*, FrameType type);
-    void process_stream(tnc::hdlc::IoFrame*, FrameType type);
+    bool process_stream(tnc::hdlc::IoFrame*, FrameType type);
 
     bool send_preamble();
     bool send_link_setup();

@@ -112,10 +112,17 @@ void M17Encoder::run()
                 process_packet(frame, FrameType::FULL_PACKET);
                 break;
             case 0x02: // Voice stream
-                if (back2back) delay_ms += 40;
-                else delay_ms = 80 + tnc::kiss::settings().txdelay * 10;
-                start = osKernelSysTick();
-                process_stream(frame, FrameType::VOICE_STREAM);
+                {
+                    // Charge the back-to-back lookahead only for a frame that
+                    // actually reached the queue: a frame dropped on an empty
+                    // pool must not buy itself 40 ms more before the keep-alive
+                    // handling runs.
+                    const bool was_back2back = back2back;
+                    start = osKernelSysTick();
+                    bool queued = process_stream(frame, FrameType::VOICE_STREAM);
+                    if (was_back2back) { if (queued) delay_ms += 40; }
+                    else delay_ms = 80 + tnc::kiss::settings().txdelay * 10;
+                }
                 break;
             default:
                 // Unknown selector: report it (internal only -- under
@@ -176,11 +183,17 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
     // Spec 2.9: an optional 30-byte LSF followed by up to 823 bytes of packet
     // data, in at most 33 packet frames.  Anything outside that range cannot be
     // represented on the air, so drop it rather than send a truncated packet.
+    //
+    // A complete() frame already carries its two FCS bytes and will not get
+    // another pair, so its payload is two bytes shorter than its buffer.  Check
+    // the payload the sender will encode, not the raw buffer length, or a
+    // maximum-size frame arriving complete is rejected and a frame of nothing
+    // but FCS passes the minimum.
     const size_t lsf_size = (type == FrameType::FULL_PACKET) ? m17::LSF_SIZE : 0;
-    const size_t frame_size = frame->size();
-    if (!m17::packet_size_ok(frame_size, lsf_size))
+    const size_t payload_size = frame->size() - (frame->complete() ? 2 : 0);
+    if (!m17::packet_size_ok(payload_size, lsf_size))
     {
-        WARN("M17 packet size %u out of range", static_cast<unsigned>(frame_size));
+        WARN("M17 packet size %u out of range", static_cast<unsigned>(frame->size()));
         notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
         release(frame);
         return;
@@ -231,7 +244,7 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
     release(frame);
 }
 
-void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
+bool M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
 {
     using namespace mobilinkd::tnc::kiss;
     using tnc::hdlc::release;
@@ -253,6 +266,7 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
                                         : tnc::hdlc::TxResult::ABORTED);
             release(frame);
             if (ok) state = State::ACTIVE;
+            return ok;
         } else {
             WARN("Unexpected LSF frame size = %u", frame->size());
             // Dropped, not transmitted: report it so an ACK-mode host is not
@@ -261,8 +275,8 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
             // still relies on its own timeout.
             notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
             release(frame);
+            return false;
         }
-        break;
     case State::ACTIVE:
         {
             bool ok = true;
@@ -283,8 +297,8 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
             notify_completion(frame, ok ? tnc::hdlc::TxResult::SENT
                                         : tnc::hdlc::TxResult::ABORTED);
             release(frame);
+            return ok;
         }
-        break;
     case State::INACTIVE:
         // The encoder is stopping; the frame will never be transmitted.
         // Report ABORTED (internal only: under "no ACK on drop" the host sees
@@ -292,7 +306,14 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
         // silently.
         notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
         release(frame);
+        return false;
     }
+
+    // Unreachable: every State is handled above.  Kept so a corrupt state value
+    // reports a dropped frame rather than falling off the end.
+    notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
+    release(frame);
+    return false;
 }
 
 // Fold push_back() results: false if any byte could not be stored
@@ -387,8 +408,10 @@ bool M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
 
     // Repeat the process_packet() limits in the sender so a direct caller
     // cannot bypass them.  Checked before add_fcs() or any iterator advance.
-    // Basic mode needs at least one payload byte and at most 823.
-    if (!m17::packet_size_ok(frame->size(), 0))
+    // Basic mode needs at least one payload byte and at most 823.  A frame that
+    // is already complete() keeps its FCS, so exclude it from the payload size.
+    const size_t payload_size = frame->size() - (frame->complete() ? 2 : 0);
+    if (!m17::packet_size_ok(payload_size, 0))
     {
         WARN("M17 basic packet size %u out of range", frame->size());
         return false;
@@ -428,8 +451,10 @@ bool M17Encoder::send_full_packet(tnc::hdlc::IoFrame* frame)
 
     // Full mode carries the 30-byte LSF first, so it needs more than 30 bytes
     // and at most 823 bytes of payload after it.  Checked before add_fcs() or
-    // any iterator advance.
-    if (!m17::packet_size_ok(frame->size(), m17::LSF_SIZE))
+    // any iterator advance.  A frame that is already complete() keeps its FCS,
+    // so exclude it from the payload size.
+    const size_t payload_size = frame->size() - (frame->complete() ? 2 : 0);
+    if (!m17::packet_size_ok(payload_size, m17::LSF_SIZE))
     {
         WARN("M17 full packet size %u out of range", frame->size());
         return false;
