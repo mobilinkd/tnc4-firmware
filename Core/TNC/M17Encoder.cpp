@@ -113,15 +113,27 @@ void M17Encoder::run()
                 break;
             case 0x02: // Voice stream
                 {
-                    // Charge the back-to-back lookahead only for a frame that
-                    // actually reached the queue: a frame dropped on an empty
-                    // pool must not buy itself 40 ms more before the keep-alive
-                    // handling runs.
+                    // Charge the lookahead only for a frame that actually reached
+                    // the queue.  A dropped frame must not buy itself time before
+                    // the keep-alive handling runs, and a fresh LSF that failed to
+                    // queue leaves the encoder IDLE -- there is no stream to
+                    // protect and no keep-alive to send, so the stream-start
+                    // budget would be spent for nothing.  delay_ms == 0 keeps the
+                    // following peek non-blocking, so already-queued work is
+                    // still noticed.
                     const bool was_back2back = back2back;
                     start = osKernelSysTick();
                     bool queued = process_stream(frame, FrameType::VOICE_STREAM);
-                    if (was_back2back) { if (queued) delay_ms += 40; }
-                    else delay_ms = 80 + tnc::kiss::settings().txdelay * 10;
+                    if (was_back2back)
+                    {
+                        if (queued) delay_ms += 40;
+                    }
+                    else
+                    {
+                        delay_ms = queued
+                            ? 80 + tnc::kiss::settings().txdelay * 10
+                            : 0;
+                    }
                 }
                 break;
             default:
