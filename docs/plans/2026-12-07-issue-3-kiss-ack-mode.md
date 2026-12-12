@@ -2,7 +2,7 @@
 
 **Status:** PLAN ONLY — no code changes made.
 **Branch:** `feature/ack-mode` (off `master` @ `5385cc7`, which includes #1 refcounting and #2 TX confirmation)
-**Date:** 2026-12-07 (rev 4, 2026-12-08)
+**Date:** 2026-12-07 (rev 5, 2026-12-11: external review folded in, see §7)
 **Decisions:** §0 (Rob). Semantics evidence: §1.1. Design shape: §3.0.
 
 ---
@@ -203,7 +203,7 @@ Wolf (high first) disagree on which end is which, and echo order must be preserv
 
 ```cpp
 frame->type(c);                                        // existing
-if ((c & 0x0F) == kiss::FRAME_DATA_ACK) frame->kiss_port((c >> 4) & 0x07);
+if ((c & 0x0F) == kiss::FRAME_DATA_ACK) frame->kiss_port(c >> 4);
 ```
 
 Then the first two payload bytes of a `0x0C` frame go to `frame->kiss_ack_[0..1]`
@@ -219,6 +219,9 @@ bool push_kiss_payload(hdlc::IoFrame* frame, uint8_t c, uint8_t& ack_bytes);
 * Any high nibble is accepted and echoed (decision 3). In M17 mode the nibble is the
   frame-type selector: 0x0/0x1 reach the packet path, 0x2 reaches voice, and all three
   ACK (decision 8).
+* Capture all four bits. `IoFrame::RF_DATA` is `0x80`, and `IOEventTask.cpp:590` tests
+  it before the data gate, so a host command byte of `0x8C` is currently routed as an
+  RF frame. Do not put host ingress in the same bits as `RF_DATA`; see §7 R4.
 
 ### 3.3 Routing, and the ACK post inside `release()`
 
@@ -418,8 +421,11 @@ gets a `0x1C` reply.
 ### T8 — Fix the CSMA timeout bug (§5.3)
 * `Core/TNC/HDLCEncoder.hpp:158-180`: the counter must advance even when
   `slot_time_ == 0` (count iterations, or clamp the slot to 1)
-* Verify: with `slot`/`persist` = 0 and a busy channel, `do_csma()` returns false in
-  ≤10 s instead of spinning forever
+* Verify: with a sustained busy channel and `slot`/`persist` = 0, `do_csma()` returns
+  false in bounded time instead of spinning forever. Note the real bound: the loop
+  delays `ceil(1000/slot) * slot * 10 ms`, worst case **12.45 s at slot 249**
+  (`slot_time_` is `uint8_t`), so "10 s" was never accurate. M17's loop is
+  1000 x 40 ms = **40 s**. See §7.3.
 
 ### T9 — Documentation
 * `docs/kiss-ack-mode.md` (no protocol doc exists on `master`). Merge into
@@ -491,5 +497,116 @@ gets a `0x1C` reply.
 1. **Winlink's behaviour on a dropped frame** (§3.4/T11): if the bench test shows
    Winlink hanging forever with no ACK, add a documented deviation that ACKs drops
    (AXLink's choice) rather than shipping a protocol that can wedge the host.
-2. **CSMA bounds differ by mode**: 10 s HDLC, 40 s M17. Leave them or align? ACK mode
-   inherits whichever applies.
+2. **CSMA bounds differ by mode**: 10 s HDLC (actually up to 12.45 s, §7.3), 40 s M17.
+   Leave them or align? ACK mode inherits whichever applies.
+
+---
+
+## 7. External review — Amy, 2026-12-11
+
+**Verdict: ACCEPT WITH CHANGES.**
+
+Reviewer read this plan and the cited sources at `2eb601b` on `origin/feature/ack-mode`.
+She did **not** build, run hardware, stress a transport, or test Winlink, so T11 remains
+the only real proof. Every `file:line` below was re-checked by me against the tree;
+nothing here is taken on the reviewer's word. Items marked VERIFIED are confirmed.
+
+### 7.1 Blockers
+
+**R1. M17 reports SENT without proof of submission — T7 is not sufficient. VERIFIED.**
+
+`send_preamble()`, `send_link_setup()` and `send_packet_frame()` all return `void`.
+On an `osMessagePut` failure each releases the subframe and logs, and the caller cannot
+see it (`M17Encoder.cpp:248-356`). `process_packet()` then calls
+`notify_completion(frame, SENT)` unconditionally at `:200`. A frame whose LSF or one
+data subframe never reached the encoder queue is still acked.
+Fix: return `bool` from the three helpers, propagate through `process_packet()`, and
+report `ABORTED` if any required subframe failed to queue.
+
+**R2. Voice stream never ACKs, and its LSF ACKs too early. VERIFIED.**
+
+`send_stream()` recycles the caller's frame (`frame->clear()` at `:381`) and queues it;
+`encoderTask` releases it at `:589` with no `tx_result`, so the choke point sees `NONE`
+and posts nothing. T7's "preserve ack fields across `clear()`" is necessary but not
+sufficient: something must set `SENT` before that release.
+Separately, `process_stream()` notifies `SENT` and releases the LSF at `:217-218`
+*before* `send_link_setup()` is queued at `:219` — an ACK ahead of commit. Reorder.
+
+**R3. `send_full_packet()` remaining-length bug. VERIFIED, pre-existing.**
+
+`it` is advanced 30 bytes at `:318` but `i` starts at 0 at `:319`, so
+`frame->size() - i` at `:322` counts the LSF again and `std::advance(it, len)` can pass
+`end()` (UB). `create_link_setup()` FULL_PACKET (`:422-429`) also advances 30 bytes with
+no size check. Not caused by ACK mode, but it decides whether `0x1C` ever ACKs truthfully.
+
+**R4. High nibble 8-15 is misrouted and §3.2 truncated it. VERIFIED.**
+
+`IoFrame::RF_DATA == 0x80` (`HdlcFrame.hpp:48`) and `IOEventTask.cpp:590` tests
+`source() & RF_DATA` *before* the data gate, so a host command byte of `0x8C` takes the
+RF output path. Decision 3 says any high nibble is accepted.
+§3.2 captured `(c >> 4) & 0x07`, folding ports 8-15 onto 0-7 (`0x8C` echoed as `0x0C`);
+corrected inline to `c >> 4`. Fix the routing too: host ingress must not share bits with
+`RF_DATA`.
+
+**R5. ACKs are not bound to the connection that sent the frame. VERIFIED structurally.**
+
+`ioport` is swapped by `openSerial()` / `openNull()` (`PortInterface.cpp:92-133`), frames
+carry no session identity, and the ACK resolves `ioport` at write time. A frame that
+finishes after a disconnect or port switch acks to the wrong link, or nowhere. A
+generation captured at ingress and checked at write would fix it, but it changes the
+`TxAck` record — decision needed (7.4).
+
+### 7.2 Should-fix
+
+**R6. "Non-blocking" post is not non-blocking, and ACK capacity is unproven.**
+
+`osMessagePut(q, msg, 0)` is not zero-wait in this CMSIS wrapper: `millisec /
+portTICK_PERIOD_MS` gives 0, which is forced to 1 tick (`cmsis_os.c:1067-1089`), so in
+task context it can block one tick. That applies to `notify_completion()`
+(`HDLCEncoder.hpp:230`) and to the proposed `CMD_TX_ACK`. The ring is 8 deep, the HDLC
+output queue is 8, `ioEventQueueHandle` is 16, and the number of in-flight
+ACK-requesting frames is not bounded by 8 once digipeater refs and M17 are counted.
+Decide: reserve at admission, or ship lossy ACKs after commit (7.4).
+
+**R7. UART write leaks the port mutex on a short-write timeout. VERIFIED.**
+
+`SerialPort.cpp:399-402` returns `false` without `osMutexRelease(mutex_)`, unlike the two
+DMA-busy exits at `:385` and `:408`. Every later write on that port blocks forever,
+ACKs included. Pre-existing; must be fixed before T5 relies on this path.
+
+**R8. Parser and mode-change gaps. Accepted, not re-verified line by line.**
+
+Check the USB ingress enqueue result; reset parser state and the ack-prefix counter on
+UART error; run escaped and literal bytes through the same helper; drop frames with
+fewer than two ack bytes before they reach the FCS. A modem change suspends the M17
+worker (`M17Encoder.cpp:152`) and is neither `ABORTED` nor a flush — define whether
+pending work drains or is cancelled and released, and prove queued audio frames are
+returned. Suspending the task is not proof.
+
+### 7.3 Corrections to this plan's numbers
+
+* T8's "<= 10 s" was wrong: the loop delays `ceil(1000/slot) * slot * 10 ms`, worst case
+  **12.45 s at slot 249**. M17 is 1000 x 40 ms = **40 s** despite its 10 s comment.
+* T10's negative control ("set `slot`/`persist` = 0") does not produce a timeout:
+  `do_csma()` returns true immediately when `!dcd()` (`HDLCEncoder.hpp:162`) before
+  either setting matters. A negative test needs sustained busy DCD.
+
+### 7.4 Decisions needed from Rob
+
+1. **Session binding (R5):** carry a connection generation through the ACK record, or
+   document a single-link assumption and accept misdirected ACKs after a port switch?
+2. **ACK capacity (R6):** reserve ring slots at admission (holding or rejecting frames
+   when full), or ship lossy ACKs after commit and document it?
+3. **Drop policy (§6.1):** the reviewer says decide "no ACK on drop" now, delete the
+   fallback, and make Winlink timeout/recovery an interoperability gate *before*
+   implementation. I agree with deleting the fallback, with one caveat: deciding the
+   policy does not stop a host from hanging, so the Winlink observation still has to
+   happen. Deciding early only stops us from shipping the wrong thing by default.
+
+### 7.5 Suggested re-sequence
+
+Ownership, commit-point, session and overload rules first; then T8 and the T10 negative
+controls before enabling T3. T5 cannot verify a real host reply before T6/T7 land, so it
+needs a synthetic release control. Add queue-saturation, failed-write, reset/reconnect
+cases, and separate M17 LSF / audio / EOT coverage. T11 checks RF decode independently
+of ACK receipt — they are different assertions.
