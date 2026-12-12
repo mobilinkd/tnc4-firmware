@@ -242,7 +242,8 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
         if (frame->size() == m17::LSF_SIZE)    // Ignore anything but a 30-byte LSF.
         {
             // todo: check for stream frame type.
-            if (!back2back) send_preamble();
+            // Preamble failure is logged and tolerated (see process_packet).
+            if (!back2back && !send_preamble()) WARN("M17 preamble failed; continuing");
             create_link_setup(frame, type);
             // Queue the LSF first, then report the real result and release the
             // host frame.  Enter ACTIVE only when the LSF made it out; the old
@@ -506,30 +507,31 @@ bool M17Encoder::send_stream(tnc::hdlc::IoFrame* frame, FrameType)
     // while audioInputTask and modulatorTask (both AboveNormal) run and the
     // KISS parsers keep allocating.  Drop and report instead.
     auto air = tnc::hdlc::try_acquire();
+    bool queued = false;
     if (air == nullptr)
     {
         WARN("M17 frame pool empty; dropping stream frame");
-        return false;
     }
-
-    bool ok = append(air, m17::STREAM_SYNC);
-    ok = append(air, m17_frame) && ok;
-    if (eos) ok = append(air, m17::EOT_SYNC) && ok;
-    if (!ok)
+    else if (!append(air, m17::STREAM_SYNC)
+        || !append(air, m17_frame)
+        || (eos && !append(air, m17::EOT_SYNC)))
     {
         release(air);
         WARN("M17 failed to build stream frame");
-        return false;
     }
-
-    bool queued = queue_air_frame(air, "stream frame");
+    else
+    {
+        queued = queue_air_frame(air, "stream frame");
+    }
 
     // The stream is over on this side as soon as EOS was seen, whether or not
     // the final frame reached the queue.  Entering IDLE lets the next LSF
     // start a new stream; a queue failure is reported to the caller (ABORTED)
     // rather than swallowed, because the host's next audio frame -- if it
     // sends one instead of an LSF -- will be dropped with no transmission at
-    // all.
+    // all.  Leaving the state ACTIVE here would wedge the encoder: the host's
+    // next LSF would arrive as an unexpected 30-byte "audio" frame and be
+    // rejected forever.
     if (eos) state = State::IDLE;
 
     return queued;
