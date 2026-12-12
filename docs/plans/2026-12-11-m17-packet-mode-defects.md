@@ -199,7 +199,7 @@ before it can land; note it on the issue.
 to a received frame's existing tag, and `IOEventTask.cpp:593` masks `0x70` before writing
 to the host; the KISS reply byte is `(source() | type()) & 0x7F`. None of that moves to
 `port()`. A frame that comes off the air has no ingress port, and `port()` must default to
-0 so a non-KISS producer (`Digipeater.cpp:60-69` building a fresh frame) is treated as
+0 so a non-KISS producer is treated as
 basic packet. Add `M17FrameDecoder.h:492` (`source(0)` on a good basic RX packet) to the
 audit list.
 
