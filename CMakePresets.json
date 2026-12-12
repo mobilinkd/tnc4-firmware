@@ -36,6 +36,15 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }
+        },
+        {
+            "name": "HostTests",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/HostTests",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "TNC_BUILD_TESTS": "ON"
+            }
         }
     ],
     "buildPresets": [
@@ -54,6 +63,19 @@
         {
             "name": "MinSizeRel",
             "configurePreset": "MinSizeRel"
+        },
+        {
+            "name": "HostTests",
+            "configurePreset": "HostTests"
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "HostTests",
+            "configurePreset": "HostTests",
+            "output": {
+                "outputOnFailure": true
+            }
         }
     ]
 }

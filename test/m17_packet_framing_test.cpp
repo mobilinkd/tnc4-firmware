@@ -6,11 +6,17 @@
 // the previous (32 + len) << 2 encoding, and the size guard boundaries
 // (0/1 and 823/824 payload bytes, 30/31 full-mode bytes).
 //
-// This is a pure host test: it includes only Core/TNC/M17.h and does not
-// participate in the firmware build (cmake/tnc/CMakeLists.txt lists its
-// sources explicitly).  Build and run from the repository root:
+// This is a pure host test: it includes only Core/TNC/M17.h and is not part of
+// the firmware image.  Run it with the HostTests preset, from the repository
+// root:
 //
-//   g++ -std=c++17 -I Core/TNC test/m17_packet_framing_test.cpp -o build/m17_packet_framing_test
+//   cmake --preset HostTests && cmake --build --preset HostTests
+//   ctest --preset HostTests
+//
+// or, without CMake:
+//
+//   g++ -std=c++17 -Wall -Wextra -I Core/TNC
+//       test/m17_packet_framing_test.cpp -o build/m17_packet_framing_test
 //   ./build/m17_packet_framing_test
 //
 // Prints FAIL lines and exits non-zero on failure.
