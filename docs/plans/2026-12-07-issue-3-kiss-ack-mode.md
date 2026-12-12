@@ -592,7 +592,9 @@ the only real proof. Every `file:line` below was re-checked by me against the tr
 nothing here is taken on the reviewer's word. Items marked VERIFIED are confirmed.
 
 Status: **R3 fixed** in `ce291c8`; **R1 and R2 scoped into T7** (T7.1–T7.5) because they
-are M17 encoder work, not reordering; **R4–R8 open**. Line numbers in this section are
+are M17 encoder work, not reordering; **R4–R8 open** — R4 is now tracked as issue #11
+and the other M17 items as #8–#10, with the analysis in
+`docs/plans/2026-12-11-m17-packet-mode-defects.md`. Line numbers in this section are
 against `ce291c8`.
 
 ### 7.1 Blockers
@@ -715,10 +717,10 @@ returned. Suspending the task is not proof.
    happen. Deciding early only stops us from shipping the wrong thing by default.
 4. **Application-layer data type specifier (§3.3.2 of the spec).** Packet Mode data is
    "a 1..n byte data type specifier ... followed by payload", with 0x01 = AX.25 and
-   0x06 = Winlink. The firmware sends the AX.25 frame straight in with no specifier.
-   Adding 0x01 would be compliant, but it changes what goes on the air and a peer that
-   does not expect it sees a stray leading byte inside the AX.25 frame. Check what other
-   M17 TNCs and Winlink actually transmit before touching this.
+   0x06 = Winlink. Everything the TNC sends arrived over KISS as AX.25, so the specifier
+   would be the constant 0x01 — no negotiation needed. It would still change the on-air
+   bytes for every packet, so it needs a bench test against another M17 implementation
+   before it lands. Tracked with the frame-type work in #11.
 
 ### 7.5 Suggested re-sequence
 

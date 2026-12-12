@@ -5,6 +5,7 @@
 **Origin:** discovered while reviewing `feature/ack-mode` (see
 `docs/plans/2026-12-07-issue-3-kiss-ack-mode.md` §7). None of these are caused by ACK
 mode; all four are pre-existing and independent of it.
+**Tracking:** #8 (D1), #9 (D2), #10 (D3), #11 (D4).
 **Branch note:** these belong on their own branches off `master`, not on the ACK
 branch, which only carries the plan plus one prerequisite fix (`ce291c8`).
 

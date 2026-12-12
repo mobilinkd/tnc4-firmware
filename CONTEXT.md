@@ -34,6 +34,7 @@ _Avoid_: Packet (ambiguous — could mean any packetized data)
 
 **M17**:
 A modern digital voice/data protocol using 4FSK modulation. Defines its own framing, independent of HDLC/AX.25.
+In this firmware the *payload* is still AX.25: everything received over KISS and transmitted in M17 packet mode is an AX.25 frame. The KISS command byte high nibble selects who owns the Link Setup Frame (TNC-synthesized, host-supplied, or voice), not the payload type.
 _Avoid_: (no common synonyms)
 
 **Baseband radio modem**:
