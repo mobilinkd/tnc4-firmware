@@ -439,12 +439,23 @@ subframe reached `m17EncoderInputQueueHandle`.
 
 **T7.3 — voice stream: set `SENT` before the release in `encoderTask`**
 
+**SUPERSEDED — do not implement as written.** Commit 2 on `fix/m17-packet-mode-defects`
+(`docs/plans/2026-12-11-m17-packet-mode-defects.md`, D2) stops `send_stream()` recycling
+the host frame and moves the `0x2C` release to `process_stream()`. After that, `encoderTask`
+releases only internal air frames and there is no `tx_result` to set. If the fixes branch
+lands first, this task disappears; if not, it is needed as described.
+
 `encoderTask` (`:583-608`) releases the carrier frame at `:607` with `tx_result` still
 `NONE`, so a `0x2C` frame can never post an ACK. Set `SENT` immediately before that
 release. Internal frames (preamble, LSF, packet subframes, BERT) never carry
 `kiss_ack_req`, so an unconditional set is safe there.
 
 **T7.4 — `send_stream` must carry the ack request across `clear()`**
+
+**SUPERSEDED — do not implement as written.** D2 (commit 2 on
+`fix/m17-packet-mode-defects`) removes the `clear()` on the host frame entirely, so there
+are no ack fields to preserve. Keep this text only as a description of the hazard if the
+fixes branch is not merged first.
 
 `frame->clear()` at `:399` resets `frame_type_`, `tx_completion_queue_`, `tx_result_`
 and `ref_count_`, and will wipe the new ack fields. Save `{req, ack0, ack1, port}`
@@ -457,17 +468,24 @@ so this is the path the host-side guard timer has to cover.
 
 **T7.5 — `process_stream` LSF ordering**
 
+**Also folded into D2** (commit 2, `fix/m17-packet-mode-defects`) because it is the same
+false-`SENT` class as R1. If the fixes branch lands first, skip this task.
+
 `:230-232` notifies `SENT` and releases the host LSF frame *before* `send_link_setup()`
 is queued. Reorder to:
 
 ```cpp
-bool ok = (!back2back) ? send_preamble() : true;
+// Preamble failure is tolerated: the LSF sync burst still acquires.
+if (!back2back && !send_preamble()) WARN("M17 preamble not queued; continuing");
 create_link_setup(frame, type);
-ok = send_link_setup() && ok;
+bool ok = send_link_setup();
 notify_completion(frame, ok ? TxResult::SENT : TxResult::ABORTED);
 release(frame);
 if (ok) state = State::ACTIVE;
 ```
+
+The preamble policy must match D1's: a lost preamble costs acquisition margin, not data
+integrity, so it must not turn a queued frame into a failure.
 
 **T7.6 — release-site inventory (do not re-derive)**
 
@@ -486,7 +504,7 @@ if (ok) state = State::ACTIVE;
 | `:295` LSF queue fail | internal | none | no |
 | `:371` subframe queue fail | internal | none | no |
 | `:413` stream queue fail | host (carrier) | none | no, by design |
-| `:607` encoder release | host carrier (0x2C) | **none today** | **yes after T7.3** |
+| `:607` encoder release | host carrier today; internal air frame after D2 | **none today** | **yes after T7.3; no ACK once D2 lands** |
 
 **Verify:** `0x0C`, `0x1C`, `0x2C` each ACK exactly once; internal frames never ACK;
 an injected `osMessagePut` failure in the LSF or a data subframe produces `ABORTED` and
@@ -596,6 +614,15 @@ are M17 encoder work, not reordering; **R4–R8 open** — R4 is now tracked as 
 and the other M17 items as #8–#10, with the analysis in
 `docs/plans/2026-12-11-m17-packet-mode-defects.md`. Line numbers in this section are
 against `ce291c8`.
+
+Two notes for whoever executes this:
+
+* **T7.3, T7.4 and T7.5 are superseded by the D2 commit** on
+  `fix/m17-packet-mode-defects`. Land that branch first and those three tasks vanish;
+  T7.1, T7.2 and T7.6 still apply.
+* **The framing fix now exists on both branches** (`ce291c8` here, `958aef0` there).
+  Rebase `feature/ack-mode` onto `fix/m17-packet-mode-defects` and drop this branch's copy
+  rather than merging two identical changes.
 
 ### 7.1 Blockers
 

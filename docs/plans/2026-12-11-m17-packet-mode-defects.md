@@ -65,33 +65,78 @@ D3 and D4.
    through to unconditional `SENT`; both set `ok = false`.
 6. Preamble failure is logged and tolerated (the LSF sync burst still acquires). LSF
    failure is fatal and skips the packet body.
+7. Handle the new `bool` at the other caller: `HDLCEncoder::process()`
+   (`HDLCEncoder.hpp:203-222`) currently calls `frame->add_fcs()` and then transmits and
+   reports `SENT` regardless. On failure it must notify `ABORTED`, release, and return
+   before touching the modulator.
+8. Stop at the first failed subframe in both packet loops. Do not enqueue the suffix of a
+   packet whose prefix already failed; a partial packet is a transmission, not a retry.
+9. `add_fcs()` failure means the frame is unrecoverable: there is no `pop_back`, so a
+   half-written FCS leaves the buffer one byte long. Document that callers must discard
+   the frame, never retry it in place. Do not set `crc_`/`complete_` on failure.
 
-**Out of scope:** `process_stream()`'s LSF ordering and the `encoderTask` release are
-ACK-semantics work (T7.3–T7.5 in the ACK plan), not buffer growth. This commit only
-makes those calls compile with a `bool` return.
+**Explicitly deferred:** `create_bert_frame()` (`M17Encoder.cpp:572-577`) and the
+keep-alive LSF retry (`:131`) keep their unchecked pushes in this commit. BERT is a test
+mode with no host frame behind it, and the retry path is being reworked with the stream
+start. Say so in the commit message rather than implying every builder is converted.
+
+**Out of scope here:** the stream-start ordering (the LSF path in `process_stream()`)
+belongs to Commit 2, which owns the whole stream path. This commit only makes those calls
+compile with a `bool` return.
 
 **Verify:** build clean; then exhaust the chunk pool and confirm `ABORTED`, no ACK and
 pool recovery.
 
-### Commit 2 — D2: stop recycling the host frame (#9)
+### Commit 2 — D2: stop recycling the host frame, and fix stream start (#9)
 
-**Files:** `Core/TNC/M17Encoder.cpp` (and `.h` if signatures move).
+**Files:** `Core/TNC/M17Encoder.cpp`, `Core/TNC/HdlcFrame.hpp` (if a try-acquire helper is
+added), `Core/TNC/M17Encoder.h`.
 
 `send_stream()` currently `clear()`s the caller's frame at `:399` and rebuilds it as the
 air frame, so the host buffer is held until the modulator drains it. Restructure:
 
-1. Acquire a separate air frame, build STREAM_SYNC + `m17_frame` (+ EOT_SYNC when the
-   frame carried EOS) into it, and queue it.
-2. Do not touch the host frame's buffer. Leave its ownership with `process_stream()`.
-3. `process_stream()`'s `State::ACTIVE` branches call `send_stream()`, then
+1. Acquire a separate air frame, build STREAM_SYNC + `m17_frame` into it, and queue it.
+2. Derive EOT from a local EOS flag captured from the payload (`data[0] & 0x80`) rather
+   than from `state`, append EOT_SYNC before queueing, and only then set
+   `state = State::IDLE`. Define what happens if the EOT-bearing frame fails to queue:
+   the stream is over on this side and the next audio frame will be dropped as
+   `INACTIVE`, so the failure must be reported, not swallowed.
+3. Do not touch the host frame's buffer. Leave its ownership with `process_stream()`.
+4. `process_stream()`'s `State::ACTIVE` branches call `send_stream()`, then
    `notify_completion(frame, ok ? SENT : ABORTED); release(frame);` — the same shape as
-   `process_packet()`. The 0x2C commit point moves from `encoderTask` to here.
-4. `encoderTask` then releases only internal air frames, so the T7.3 `tx_result` special
-   case and the whole T7.4 save/restore around `clear()` disappear from the ACK plan.
+   `process_packet()`.
+5. **Stream start (review finding A1).** The `State::IDLE` LSF branch (`:225-233`)
+   notifies `SENT` and releases the host frame *before* `send_link_setup()` is attempted,
+   and enters `ACTIVE` unconditionally. Reorder: build `create_link_setup()`, queue the
+   LSF, then `notify_completion(frame, ok ? SENT : ABORTED); release(frame);` and enter
+   `ACTIVE` only when `ok`. This is the same false-`SENT` class as D1; it lives here
+   because this commit owns the stream path.
+6. `encoderTask` then releases only internal air frames, so the ACK plan's T7.3
+   `tx_result` special case and the whole T7.4 save/restore around `clear()` disappear.
 
-**Verify:** build clean; a 24-byte voice frame returns its buffer to the pool as soon as
-it is queued, not after 40 ms of modulator output; the air frame still carries STREAM_SYNC
-+ 46 bytes, or 50 with EOT.
+**Allocation policy (review finding A2).** The current path needs no extra memory: it
+frees the host frame's chunk and rebuilds in place. The new path holds the host frame
+*and* an air frame, so each voice frame needs one extra descriptor and one extra 256-byte
+chunk, transiently. `acquire_wait()` (`HdlcFrame.cpp:36-42`) only yields — it never fails
+— so on an empty pool the encoder spins at `osPriorityNormal` while `audioInputTask` and
+`modulatorTask` run at `osPriorityAboveNormal` (`main.c:677`, `:681`) and the KISS parser
+keeps allocating frames. Specify one of:
+
+* a non-blocking acquire (the pool already has `FramePool::acquire()` returning `nullptr`
+  when empty; the `hdlc::acquire()` wrapper aborts instead), reporting `ABORTED` and
+  releasing the host frame; or
+* a reserved air-frame slot so the allocation cannot fail.
+
+Do not ship this commit with a spinning acquire on the new path.
+
+**Verify:** build clean. A 24-byte voice frame returns its buffer to the pool as soon as
+it is queued, not after 40 ms of modulator output. The air frame still carries STREAM_SYNC
++ 46 bytes, or 50 with EOT. EOS: the EOT frame is queued, `state` goes `IDLE`, and a
+following LSF starts a new stream. A failed stream-start LSF reports `ABORTED`, does not
+enter `ACTIVE`, and the next audio frame is dropped cleanly. Exercise a queued successor
+across EOS and with the pool deliberately starved. `back2back` and `delay_ms` are input
+queue lookahead (`:110-147`), not air timing, so they should not change — but a pool stall
+must not earn the dropped frame another 40 ms of transmit budget.
 
 ### Commit 3 — D3: bound the counters (#10)
 
@@ -100,19 +145,25 @@ it is queued, not after 40 ms of modulator output; the air frame still carries S
 1. In both packet loops (`:309-322`, `:335-348`) refuse to encode a non-final frame whose
    index would be 32: `if (!last && frame_number >= 32) return false;`. The check lives
    at the loop, not just at the caller.
-2. Repeat the payload ceiling in the senders (`send_basic_packet`, `send_full_packet`) so
-   a direct caller cannot bypass the `process_packet()` guard.
+2. Repeat the size limits in the senders (`send_basic_packet`, `send_full_packet`) so a
+   direct caller cannot bypass the `process_packet()` guard: minimum as well as maximum,
+   checked before `add_fcs()` or any iterator advance. Full mode needs **more than** 30
+   bytes (LSF plus at least one payload byte); basic mode needs at least one.
 3. Mark the drop paths `ABORTED` instead of releasing silently: the `INACTIVE` case and
-   the unexpected-size cases in `process_stream()` (`:236`, `:253`, `:256-257`). Under
-   ACK mode these are exactly the frames a host waits for.
+   the unexpected-size cases in `process_stream()` (`:236`, `:253`, `:256-257`). Note in
+   the commit message that `ABORTED` is internal only — it posts no host-visible failure
+   under "no ACK on drop", so the host still relies on its own timeout. Document that.
 4. State that the stream Frame Number is host-owned and only the EOS bit is inspected
    (`:390`), in the comment next to it and in T9's documentation.
 5. Add the host framing test to the tree with a compile line that does not disturb the
    firmware build (a `test/` source plus a documented `g++ -std=c++17 -I Core/TNC`
    invocation, or a CMake option — decide when implementing).
 
-**Verify:** 823-byte payload produces 33 frames, indices 0..31, last EOF with count 25;
-824 bytes rejected; the pool survives all of it.
+**Verify:** 823-byte payload plus the 2-byte FCS is exactly 33 x 25, so the final chunk is
+full and does not exercise padding — use a shorter payload (e.g. 810 bytes) for the
+zero-padding case. Indices run 0..31 with the 33rd frame carrying EOF and a byte count, so
+there is no index 32. 824 bytes is rejected, as is a full-mode frame of exactly 30 bytes.
+The pool survives all of it.
 
 ### Commit 4 — D4: separate the ingress nibble from `RF_DATA` (#11)
 
@@ -144,9 +195,22 @@ later `source(source() & 7)` (`UsbPort.cpp:68`, `SerialPort.cpp:173`) is a no-op
 the on-air bytes of every packet and needs a bench test against another implementation
 before it can land; note it on the issue.
 
-**Verify:** build clean; a host `0x8C` frame no longer takes the RF path; the three M17
-selectors still dispatch; received frames still reach the host with their original KISS
-command byte.
+**RF egress stays on `source()`** (review finding). `AudioInput.cpp:218` adds `RF_DATA`
+to a received frame's existing tag, and `IOEventTask.cpp:593` masks `0x70` before writing
+to the host; the KISS reply byte is `(source() | type()) & 0x7F`. None of that moves to
+`port()`. A frame that comes off the air has no ingress port, and `port()` must default to
+0 so a non-KISS producer (`Digipeater.cpp:60-69` building a fresh frame) is treated as
+basic packet. Add `M17FrameDecoder.h:492` (`source(0)` on a good basic RX packet) to the
+audit list.
+
+**Verify, and this is the part that must not be overstated:** at `958aef0` the TX gate
+admits only low-nibble `DATA` (`IOEventTask.cpp:604`) and `kiss::handle_frame()` releases
+anything it does not recognise (`Kiss.cpp:70-73`), so a `0x8C` frame does not reach the M17
+encoder on this branch no matter what D4 does. On this branch verify that `0x00`, `0x10`
+and `0x20` still dispatch, that `0x8C` no longer takes the RF path (it is released as an
+unknown command instead), and that received frames still reach the host with their
+original KISS command byte. The `*C` dispatch and the port-8 ACK can only be verified after
+ACK ingress lands (issue #3).
 
 ---
 
@@ -214,9 +278,9 @@ Four consequences, in increasing order of nastiness:
    of `process_packet()`; a voice frame is acked from `encoderTask` instead, after the
    last byte is queued to the modulator, because there is nowhere else the release
    happens. That is two choke points instead of one, and the reason T7.3 exists.
-4. `resize()` at `:247` only lowers `size_` and does not free the chunk it drops
-   (`SegmentedBuffer.hpp:83-98`), so the 26-byte "old-style with CRC" path holds an
-   extra chunk until `clear()` gets around to releasing the whole thing.
+4. `resize()` at `:247` only lowers `size_` and does not free a chunk
+   (`SegmentedBuffer.hpp:83-98`). **Withdrawn on review:** 24 and 26 bytes both live in
+   the first 256-byte chunk, so there is no extra chunk to hold. Nothing to fix here.
 
 **Fix sketch:** build the air frame in a frame acquired separately, copy the payload
 out, and release the host frame at the commit point like every other path. That removes
@@ -336,5 +400,70 @@ bytes for every packet, so it needs an interoperability check before it lands.
 4. Decide on the AX.25 data type specifier (0x01) separately, with a bench test against
    another M17 implementation.
 
-**Test:** a host `0x8C` frame reaches the TX path and is acked on port 8; an unknown
-selector (`0x3C`) reports `ABORTED` with no ACK; `0x1C` shorter than 30 bytes is rejected.
+**Test:** on this branch, `0x8C` no longer takes the RF path (it is released as an unknown
+command), `0x00`/`0x10`/`0x20` still dispatch, and received frames still carry their
+original KISS command byte to the host. An unknown selector (`0x3C`) reports `ABORTED` with
+no ACK, and a `0x1C` frame shorter than 30 bytes is rejected. The `*C`-to-port-8 ACK needs
+ACK ingress (issue #3) and cannot be tested here.
+
+---
+
+## Review 2 — Amy, 2026-12-11
+
+**Verdict: ACCEPT WITH CHANGES.** Read at `ee7f52e` / `958aef0`; no build, fault injection
+or RF test. Every finding below was re-checked against the tree before it was accepted.
+
+### Accepted and folded in
+
+**A1 (high) — stream start still reports false `SENT`.** The `process_stream()` LSF branch
+(`M17Encoder.cpp:225-233`) notifies and releases the host frame before `send_link_setup()`
+is attempted, then enters `ACTIVE` unconditionally. I had scoped this to the ACK plan's
+T7.5; the review is right that it is the same false-success class as D1. Folded into
+Commit 2, which now owns the whole stream path.
+
+**A2 (high) — D2 doubles the transient allocation.** The current path frees the host
+frame's chunk and rebuilds in place. The new path holds host and air frame at once, so
+each voice frame needs one extra descriptor and one extra 256-byte chunk. `acquire_wait()`
+only yields, so an empty pool spins the encoder instead of failing. Commit 2 now requires
+a non-blocking acquire with `ABORTED`, or a reserved air-frame slot.
+
+**A3 (high) — the other `add_fcs()` caller ignores the new bool.** `HDLCEncoder::process()`
+(`HDLCEncoder.hpp:203-222`) calls `add_fcs()`, transmits the frame and reports `SENT`
+regardless. Commit 1 now covers it, and specifies early termination on the first failed
+subframe plus discard semantics: there is no `pop_back`, so a half-written FCS means the
+frame is discarded, never retried in place.
+
+**A4 (medium) — D4's `*C` test cannot pass on this branch.** `IOEventTask.cpp:604` admits
+only low-nibble `DATA`, and `Kiss.cpp:70-73` releases unrecognised types, so `0x8C` never
+reaches the encoder until ACK ingress lands. Commit 4's verify list is corrected to what
+this branch can actually prove.
+
+### Corrections to the review
+
+**C1 — the producer does not outrank the encoder.** The review cites `main.c:681` as the
+producer; that line is `modulatorTask` at `osPriorityAboveNormal`. The KISS/IO frame
+producer is `ioEventTask` at `osPriorityLow` (`main.c:673`), i.e. *below* `encoderTask` at
+`osPriorityNormal`. The hazard is real but the mechanism is different: `acquire_wait()`
+spins at Normal while `audioInputTask` and `modulatorTask` run above it and the USB/UART
+parsers keep allocating frames, so the pool can stay empty for as long as that
+higher-priority work lasts. The requirement is unchanged; Commit 2 now states the
+rationale correctly.
+
+**C2 — my D2 point 4 was wrong.** I claimed the 26→24 shrink holds an extra chunk. It does
+not: both sizes live in the first 256-byte chunk (`SegmentedBuffer.hpp:100-111`, the offset
+is `size_ & 0xFF`). Withdrawn in place above.
+
+### Deliberately left out
+
+The keep-alive LSF retry (`:131`), BERT (`:572-577`), the global `acquire_wait()` redesign
+and the spec 3.3.2 AX.25 data type specifier stay out of these four commits. The first two
+keep unchecked pushes and the commit message must say so rather than implying every builder
+is converted.
+
+### Handoff to the ACK plan
+
+D2 supersedes T7.3 and T7.4 (the `encoderTask` `tx_result` set and the save/restore around
+`clear()`). T7.5's preamble policy must match D1's, which tolerates a failed preamble. The
+T7.6 inventory row for `:607` changes from "host carrier, needs `SENT`" to "internal air
+frame, no ACK". And the framing fix now exists on both branches, so `feature/ack-mode` has
+to be rebased onto `fix/m17-packet-mode-defects` and its own copy dropped.
