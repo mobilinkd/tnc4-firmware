@@ -142,12 +142,18 @@ public:
         return data_.push_back(value);
     }
 
-    void add_fcs() {           // TX frames have the checksums added.
+    // TX frames have the checksums added.  Returns false if a chunk
+    // could not be allocated growth-wise; on failure neither crc_ nor
+    // complete_ is set.  There is no pop_back, so a failure after the
+    // first FCS byte leaves a half-written FCS: callers must discard
+    // the frame, never retry it in place.
+    bool add_fcs() {
         fcs_ = compute_crc(data_.begin());
-        data_.push_back(uint8_t(fcs_ & 0xFF));
-        data_.push_back(uint8_t((fcs_ >> 8) & 0xFF));
+        if (!data_.push_back(uint8_t(fcs_ & 0xFF))) return false;
+        if (!data_.push_back(uint8_t((fcs_ >> 8) & 0xFF))) return false;
         crc_ = 0x0f47;
         complete_ = true;
+        return true;
     }
 
     void parse_fcs() {              // RX frames have the checksums parsed.

@@ -101,12 +101,12 @@ private:
     void process_packet(tnc::hdlc::IoFrame*, FrameType type);
     void process_stream(tnc::hdlc::IoFrame*, FrameType type);
 
-    void send_preamble();
-    void send_link_setup();
-    void send_basic_packet(tnc::hdlc::IoFrame*);
-    void send_full_packet(tnc::hdlc::IoFrame*);
-    void send_packet_frame(const std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1>&);
-    void send_stream(tnc::hdlc::IoFrame*, FrameType type);
+    bool send_preamble();
+    bool send_link_setup();
+    bool send_basic_packet(tnc::hdlc::IoFrame*);
+    bool send_full_packet(tnc::hdlc::IoFrame*);
+    bool send_packet_frame(const std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1>&);
+    bool send_stream(tnc::hdlc::IoFrame*, FrameType type);
 
     void create_link_setup(tnc::hdlc::IoFrame*, FrameType type);
     lich_segment_t make_lich_segment(std::array<uint8_t, 6> segment);

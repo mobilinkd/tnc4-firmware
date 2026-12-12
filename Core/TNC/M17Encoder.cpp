@@ -177,6 +177,7 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
         return;
     }
 
+    bool ok = true;
     switch (state)
     {
     case State::IDLE:
@@ -193,24 +194,31 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
                 }
             }
 
-            send_preamble();
+            // Preamble failure is logged and tolerated: the LSF
+            // sync burst still acquires.
+            if (!send_preamble()) WARN("M17 preamble failed; continuing");
         }
         create_link_setup(frame, type);
-        send_link_setup();
-        if (type == FrameType::BASIC_PACKET)
-            send_basic_packet(frame);
-        else
-            send_full_packet(frame);
+        ok = send_link_setup(); // LSF failure is fatal: skip packet body.
+        if (ok)
+        {
+            if (type == FrameType::BASIC_PACKET)
+                ok = send_basic_packet(frame);
+            else
+                ok = send_full_packet(frame);
+        }
         break;
     case State::ACTIVE:
         // Protocol violation.
         WARN("Protocol violation -- packet received while stream active.");
         state = State::IDLE;
+        ok = false;
         break;
     default:
         ERROR("M17 encoder bad state");
+        ok = false;
     }
-    notify_completion(frame, tnc::hdlc::TxResult::SENT);
+    notify_completion(frame, ok ? tnc::hdlc::TxResult::SENT : tnc::hdlc::TxResult::ABORTED);
     release(frame);
 }
 
@@ -258,10 +266,23 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
     }
 }
 
-void M17Encoder::send_preamble()
+// Fold push_back() results: false if any byte could not be stored
+// (chunk pool exhausted).  Callers must not queue a short frame.
+template <typename CONTAINER>
+static bool append(mobilinkd::tnc::hdlc::IoFrame* frame, const CONTAINER& c)
 {
-    auto frame = tnc::hdlc::acquire_wait();
-    for (size_t i = 0; i != 48; ++i) frame->push_back(0x77);
+    bool ok = true;
+    for (auto v : c)
+    {
+        if (!frame->push_back(v)) ok = false;
+    }
+    return ok;
+}
+
+// Queue an internal air frame to the encoder task.  On failure the
+// frame is released here and false is returned.
+static bool queue_air_frame(mobilinkd::tnc::hdlc::IoFrame* frame, const char* what)
+{
     auto status = osMessagePut(
         m17EncoderInputQueueHandle,
         reinterpret_cast<uint32_t>(frame),
@@ -269,11 +290,30 @@ void M17Encoder::send_preamble()
     if (status != osOK)
     {
         tnc::hdlc::release(frame);
-        WARN("M17 failed to send preamble");
+        WARN("M17 failed to send %s", what);
+        return false;
     }
+    return true;
 }
 
-void M17Encoder::send_link_setup()
+bool M17Encoder::send_preamble()
+{
+    auto frame = tnc::hdlc::acquire_wait();
+    bool ok = true;
+    for (size_t i = 0; i != 48; ++i)
+    {
+        if (!frame->push_back(0x77)) ok = false;
+    }
+    if (!ok)
+    {
+        tnc::hdlc::release(frame);
+        WARN("M17 failed to build preamble");
+        return false;
+    }
+    return queue_air_frame(frame, "preamble");
+}
+
+bool M17Encoder::send_link_setup()
 {
     m17_frame.fill(0);
     auto frame = tnc::hdlc::acquire_wait();
@@ -283,25 +323,22 @@ void M17Encoder::send_link_setup()
     puncture_bytes(encoded, m17_frame, P1);
     interleaver.interleave(m17_frame);
     randomizer(m17_frame);
-    for (auto c : m17::LSF_SYNC) frame->push_back(c);
-    for (auto c : m17_frame) frame->push_back(c);
-
-    auto status = osMessagePut(
-        m17EncoderInputQueueHandle,
-        reinterpret_cast<uint32_t>(frame),
-        osWaitForever);
-    if (status != osOK)
+    bool ok = append(frame, m17::LSF_SYNC);
+    ok = append(frame, m17_frame) && ok;
+    if (!ok)
     {
         tnc::hdlc::release(frame);
-        WARN("M17 failed to send LSF");
+        WARN("M17 failed to build LSF");
+        return false;
     }
+    return queue_air_frame(frame, "LSF");
 }
 
-void M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
+bool M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
 {
     std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1> packet_frame;
 
-    if (!frame->complete()) frame->add_fcs();
+    if (!frame->complete() && !frame->add_fcs()) return false;
 
     uint8_t frame_number = 0;
     auto it = frame->begin();
@@ -316,17 +353,18 @@ void M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
         // EOF = 0 carries the frame index; EOF = 1 carries the byte count.
         packet_frame[m17::PACKET_CHUNK_SIZE] =
             m17::packet_metadata(frame_number, len, it == frame->end());
-        send_packet_frame(packet_frame);
+        if (!send_packet_frame(packet_frame)) return false;
         frame_number += 1;
         i += len;
     }
+    return true;
 }
 
-void M17Encoder::send_full_packet(tnc::hdlc::IoFrame* frame)
+bool M17Encoder::send_full_packet(tnc::hdlc::IoFrame* frame)
 {
     std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1> packet_frame;
 
-    if (!frame->complete()) frame->add_fcs();
+    if (!frame->complete() && !frame->add_fcs()) return false;
 
     uint8_t frame_number = 0;
     auto it = frame->begin();
@@ -342,13 +380,14 @@ void M17Encoder::send_full_packet(tnc::hdlc::IoFrame* frame)
         // EOF = 0 carries the frame index; EOF = 1 carries the byte count.
         packet_frame[m17::PACKET_CHUNK_SIZE] =
             m17::packet_metadata(frame_number, len, it == frame->end());
-        send_packet_frame(packet_frame);
+        if (!send_packet_frame(packet_frame)) return false;
         frame_number += 1;
         i += len;
     }
+    return true;
 }
 
-void M17Encoder::send_packet_frame(
+bool M17Encoder::send_packet_frame(
     const std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1>& packet_frame)
 {
     // Encoder, puncture, interleave & randomize.
@@ -359,22 +398,28 @@ void M17Encoder::send_packet_frame(
 
     auto frame = tnc::hdlc::acquire_wait();
 
-    for (auto c : m17::PACKET_SYNC) frame->push_back(c);
-    for (auto c : m17_frame) frame->push_back(c);
-
-    auto status = osMessagePut(
-        m17EncoderInputQueueHandle,
-        reinterpret_cast<uint32_t>(frame),
-        osWaitForever);
-    if (status != osOK)
+    bool ok = append(frame, m17::PACKET_SYNC);
+    ok = append(frame, m17_frame) && ok;
+    if (!ok)
     {
         tnc::hdlc::release(frame);
-        WARN("M17 failed to send packet frame");
+        WARN("M17 failed to build packet frame");
+        return false;
     }
+    return queue_air_frame(frame, "packet frame");
 }
 
-void M17Encoder::send_stream(tnc::hdlc::IoFrame* frame, FrameType)
+bool M17Encoder::send_stream(tnc::hdlc::IoFrame* frame, FrameType)
 {
+    using tnc::hdlc::release;
+    // Caller transferred ownership: release the host frame on any
+    // early exit (Commit 2 restructures this to a separate air frame).
+    if (frame->size() < 6 || frame->size() - 6 != 18)
+    {
+        WARN("M17 stream frame size %u out of range", frame->size());
+        release(frame);
+        return false;
+    }
     // Construct LICH.
     auto it = frame->begin();
     std::advance(it, 6);
@@ -397,22 +442,19 @@ void M17Encoder::send_stream(tnc::hdlc::IoFrame* frame, FrameType)
     randomizer(m17_frame);              // Randomize entire frame.
 
     frame->clear();                     // Re-use existing frame.
-    for (auto c : m17::STREAM_SYNC) frame->push_back(c);
-    for (auto c : m17_frame) frame->push_back(c);
+    bool ok = append(frame, m17::STREAM_SYNC);
+    ok = append(frame, m17_frame) && ok;
     if (state == State::IDLE)
     {
-        for (auto c : m17::EOT_SYNC) frame->push_back(c);
+        ok = append(frame, m17::EOT_SYNC) && ok;
     }
-
-    auto status = osMessagePut(
-        m17EncoderInputQueueHandle,
-        reinterpret_cast<uint32_t>(frame),
-        osWaitForever);
-    if (status != osOK)
+    if (!ok)
     {
-        tnc::hdlc::release(frame);
-        WARN("M17 failed to send stream frame");
+        release(frame);
+        WARN("M17 failed to build stream frame");
+        return false;
     }
+    return queue_air_frame(frame, "stream frame");
 }
 
 void M17Encoder::create_link_setup(tnc::hdlc::IoFrame* frame, FrameType type)
