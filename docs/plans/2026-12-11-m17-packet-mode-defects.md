@@ -1,13 +1,13 @@
 # M17 Packet Mode — defects found while planning KISS ACK mode
 
-**Status:** findings only, no fixes except where noted.
+**Status:** findings + commit-by-commit implementation plan. No code written.
 **Date:** 2026-12-11
 **Origin:** discovered while reviewing `feature/ack-mode` (see
 `docs/plans/2026-12-07-issue-3-kiss-ack-mode.md` §7). None of these are caused by ACK
 mode; all four are pre-existing and independent of it.
 **Tracking:** #8 (D1), #9 (D2), #10 (D3), #11 (D4).
-**Branch note:** these belong on their own branches off `master`, not on the ACK
-branch, which only carries the plan plus one prerequisite fix (`ce291c8`).
+**Target branch:** `fix/m17-packet-mode-defects`, one commit per issue, off `master`.
+This branch must not carry ACK-mode work; the ACK plan is `feature/ack-mode`.
 
 ## Constraint: the payload is always AX.25
 
@@ -16,6 +16,137 @@ scope of two questions below: the M17 high nibble selects *who owns the LSF*, no
 type of payload is inside, and the application-layer data type specifier (spec 3.3.2)
 would be a constant `0x01` (AX.25) if we emit one at all. Nothing here needs to
 distinguish APRS from raw AX.25 from Winlink.
+
+---
+
+## Implementation commits
+
+All four fixes land on **one branch**, `fix/m17-packet-mode-defects`, one commit per
+issue. Nothing is implemented yet — this section is the execution plan.
+
+**Branch setup.** Base `origin/master` (`5385cc7`). The branch already exists locally
+with one commit:
+
+| # | commit | contents |
+|---|---|---|
+| 0 | `958aef0` | the packet framing fix from `ce291c8` (spec 2.9 EOF/counter encoding, LSF size constant, 823-byte guard, zero padding). D3 builds on it. |
+
+Commit 0 exists because `feature/ack-mode` is carrying that fix as a prerequisite. When
+this branch lands, `feature/ack-mode` should be rebased onto it and its own copy of the
+fix dropped, so the same change does not appear twice in history.
+
+Each commit must pass `cmake --preset Debug && ninja -C build/Debug` before the next one
+starts. The four commits are ordered so that D1's error propagation is available to D2,
+D3 and D4.
+
+### Commit 1 — D1: propagate buffer-growth failures (#8)
+
+**Files:** `Core/TNC/HdlcFrame.hpp`, `Core/TNC/M17Encoder.cpp`, `Core/TNC/M17Encoder.h`.
+
+1. `Frame::add_fcs()` (`HdlcFrame.hpp:145-151`) becomes `bool add_fcs()`. It currently
+   pushes two bytes unchecked and then sets `crc_` and `complete_ = true` — a frame that
+   ran out of chunks is marked complete and valid. Return `false` on a failed push and
+   set neither field.
+2. File-local helpers in `M17Encoder.cpp`, above the builders:
+   `bool append(IoFrame*, const CONTAINER&)` folding `push_back()` results, and
+   `bool queue_air_frame(IoFrame*, const char* what)` wrapping the `osMessagePut` that
+   currently repeats four times.
+3. Convert to `bool`: `send_preamble()`, `send_link_setup()`, `send_packet_frame()`,
+   `send_basic_packet()`, `send_full_packet()`, `send_stream()`. `send_stream()` must
+   release the host frame and return `false` on any early exit, because its caller
+   transfers ownership and currently assumes the callee consumes it — an early return
+   without a release leaks the frame.
+4. Bound the stream payload copy: `M17Encoder.cpp:387-388` copies
+   `frame->end() - begin + 6` into `std::array<uint8_t, 18>`. Check the length first
+   (`frame->size() - 6 == 18`) and fail rather than overrun.
+5. `process_packet()` accumulates `bool ok` across preamble, LSF and the packet body and
+   makes the single `notify_completion(frame, ok ? SENT : ABORTED); release(frame);` exit.
+   The `State::ACTIVE` protocol-violation and `default` bad-state branches currently fall
+   through to unconditional `SENT`; both set `ok = false`.
+6. Preamble failure is logged and tolerated (the LSF sync burst still acquires). LSF
+   failure is fatal and skips the packet body.
+
+**Out of scope:** `process_stream()`'s LSF ordering and the `encoderTask` release are
+ACK-semantics work (T7.3–T7.5 in the ACK plan), not buffer growth. This commit only
+makes those calls compile with a `bool` return.
+
+**Verify:** build clean; then exhaust the chunk pool and confirm `ABORTED`, no ACK and
+pool recovery.
+
+### Commit 2 — D2: stop recycling the host frame (#9)
+
+**Files:** `Core/TNC/M17Encoder.cpp` (and `.h` if signatures move).
+
+`send_stream()` currently `clear()`s the caller's frame at `:399` and rebuilds it as the
+air frame, so the host buffer is held until the modulator drains it. Restructure:
+
+1. Acquire a separate air frame, build STREAM_SYNC + `m17_frame` (+ EOT_SYNC when the
+   frame carried EOS) into it, and queue it.
+2. Do not touch the host frame's buffer. Leave its ownership with `process_stream()`.
+3. `process_stream()`'s `State::ACTIVE` branches call `send_stream()`, then
+   `notify_completion(frame, ok ? SENT : ABORTED); release(frame);` — the same shape as
+   `process_packet()`. The 0x2C commit point moves from `encoderTask` to here.
+4. `encoderTask` then releases only internal air frames, so the T7.3 `tx_result` special
+   case and the whole T7.4 save/restore around `clear()` disappear from the ACK plan.
+
+**Verify:** build clean; a 24-byte voice frame returns its buffer to the pool as soon as
+it is queued, not after 40 ms of modulator output; the air frame still carries STREAM_SYNC
++ 46 bytes, or 50 with EOT.
+
+### Commit 3 — D3: bound the counters (#10)
+
+**Files:** `Core/TNC/M17Encoder.cpp`, plus the host test brought into the tree.
+
+1. In both packet loops (`:309-322`, `:335-348`) refuse to encode a non-final frame whose
+   index would be 32: `if (!last && frame_number >= 32) return false;`. The check lives
+   at the loop, not just at the caller.
+2. Repeat the payload ceiling in the senders (`send_basic_packet`, `send_full_packet`) so
+   a direct caller cannot bypass the `process_packet()` guard.
+3. Mark the drop paths `ABORTED` instead of releasing silently: the `INACTIVE` case and
+   the unexpected-size cases in `process_stream()` (`:236`, `:253`, `:256-257`). Under
+   ACK mode these are exactly the frames a host waits for.
+4. State that the stream Frame Number is host-owned and only the EOS bit is inspected
+   (`:390`), in the comment next to it and in T9's documentation.
+5. Add the host framing test to the tree with a compile line that does not disturb the
+   firmware build (a `test/` source plus a documented `g++ -std=c++17 -I Core/TNC`
+   invocation, or a CMake option — decide when implementing).
+
+**Verify:** 823-byte payload produces 33 frames, indices 0..31, last EOF with count 25;
+824 bytes rejected; the pool survives all of it.
+
+### Commit 4 — D4: separate the ingress nibble from `RF_DATA` (#11)
+
+**Files:** `Core/TNC/HdlcFrame.hpp`, `Core/TNC/UsbPort.cpp`, `Core/TNC/SerialPort.cpp`,
+`Core/TNC/M17Encoder.cpp`.
+
+The mechanism, confirmed: `type(uint8_t t)` is
+`frame_type_ |= ((frame_type_ & 0xF0) | t)` — `t` is never masked. The parsers pass the
+whole KISS command byte (`UsbPort.cpp:59`, `SerialPort.cpp:164`), so `0x1C` lands in
+`frame_type_` as `0x1C` and `source()` returns `0x10` **by accident**; `0x8C` lands as
+`0x8C`, `source()` returns `0x80`, and `IOEventTask.cpp:590` sends it to the RF path. The
+later `source(source() & 7)` (`UsbPort.cpp:68`, `SerialPort.cpp:173`) is a no-op, because
+`source(t)` also ORs.
+
+1. Add `kiss_port_` (4 bits) to `Frame` with an accessor, reset in `clear()`. Capture
+   `c >> 4` in both parsers at `WAIT_FRAME_TYPE`.
+2. Mask in `type(t)` and make `source(t)` assign rather than OR.
+3. Delete the two `source(source() & 7)` lines.
+4. `M17Encoder::run()` switches on `frame->port()` (0x0 basic, 0x1 full, 0x2 stream)
+   instead of `source()`, and the default branch reports `ABORTED` rather than releasing
+   silently.
+5. Regression-check every other `source()` user: `AudioInput.cpp:218` sets `RF_DATA`,
+   `IOEventTask.cpp:593` masks `0x70` before writing to the host, the KISS reply byte is
+   `(source() | type()) & 0x7F` in `UsbPort.cpp:323` / `SerialPort.cpp:526`, and
+   `M17FrameDecoder` tags its frames `PACKET`/`STREAM`/`BERT` (`:303`, `:394`, `:417`,
+   `:448`, `:562`).
+
+**Out of scope:** emitting the spec 3.3.2 data type specifier (`0x01`, AX.25). It changes
+the on-air bytes of every packet and needs a bench test against another implementation
+before it can land; note it on the issue.
+
+**Verify:** build clean; a host `0x8C` frame no longer takes the RF path; the three M17
+selectors still dispatch; received frames still reach the host with their original KISS
+command byte.
 
 ---
 
