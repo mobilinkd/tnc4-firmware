@@ -161,7 +161,11 @@ void startSerialTask(void const* arg)
                 break;
             case WAIT_FRAME_TYPE:
                 if (c == FEND) break;   // Still waiting for FRAME_TYPE.
+                // Keep the KISS ingress port (high nibble) separate from the
+                // command (low nibble): the port must never share bits with
+                // RF_DATA.
                 frame->type(c);
+                frame->port(c >> 4);
                 state = WAIT_FEND;
                 break;
             case WAIT_FEND:
@@ -170,7 +174,6 @@ void startSerialTask(void const* arg)
                     state = WAIT_ESCAPED;
                     break;
                 case FEND:
-                    frame->source(frame->source() & 7);
                     if (osMessagePut(
                         ioEventQueueHandle,
                         reinterpret_cast<uint32_t>(frame),

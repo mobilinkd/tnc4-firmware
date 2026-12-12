@@ -42,4 +42,9 @@ IoFrame* acquire_wait()
     return result;
 }
 
+IoFrame* try_acquire()
+{
+    return ioFramePool().acquire();
+}
+
 }}} // mobilinkd::tnc::hdlc

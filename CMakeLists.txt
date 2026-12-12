@@ -7,6 +7,21 @@ cmake_minimum_required(VERSION 3.22)
 # User is free to modify the file as much as necessary
 #
 
+# Host-side unit tests.  The firmware is cross-compiled with the ARM toolchain
+# set up below, which cannot produce a runnable host binary, so the test build
+# has to branch off before any of that is configured.  This only builds test/,
+# never the firmware image:
+#
+#   cmake --preset HostTests && cmake --build --preset HostTests
+#   ctest --preset HostTests
+option(TNC_BUILD_TESTS "Build the host-side unit tests instead of the firmware" OFF)
+if(TNC_BUILD_TESTS)
+    project(tnc4-firmware-tests LANGUAGES CXX)
+    enable_testing()
+    add_subdirectory(test)
+    return()
+endif()
+
 # Setup compiler settings
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)

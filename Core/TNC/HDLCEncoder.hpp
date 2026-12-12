@@ -200,7 +200,13 @@ struct Encoder : public ::mobilinkd::Encoder
     void process(IoFrame* frame) {
         ones_ = 0;      // Reset the ones count for each frame.
 
-        frame->add_fcs();
+        if (!frame->add_fcs()) {
+            // Frame is unrecoverable (possibly half-written FCS):
+            // discard it before touching the modulator.
+            notify_completion(frame, TxResult::ABORTED);
+            release(frame);
+            return;
+        }
 
         if (send_delay_) {
             if (not do_csma()) {
