@@ -38,27 +38,21 @@ namespace mobilinkd
  *
  * There is no collision avoidance used for audio streams.
  *
- * The M17 audio encoder will insert up to 2 "dead" frames (frames
- * with the payload set to all 0) before dropping the connection.
- * It will do dropped frame detection by looking at the frame number.
- * It will also do end of stream detection by looking at the frame
- * number.  If more than two frames time slots are missed, the
- * encoder assumes the transmission has ended and stops transmitting.
+ * The stream payload (24 bytes: a 16-bit stream frame number, 128 bits of
+ * payload and a 16-bit CRC) is host-owned data.  The encoder never generates,
+ * validates or rewrites the stream frame number; it only inspects the MSB of
+ * the first payload byte, which is the host's end-of-stream flag, and appends
+ * the EOT sync word when it is set.  Monotonicity and the 0x7FFF wrap are the
+ * host's responsibility.
  *
- * It will not transmit until a new LSF is sent to establish a new
- * session.
- *
- * The uses the frame size to determine the type of frame it is
+ * The encoder uses the frame size to determine the type of frame it is
  * handling.  There are only two acceptable frame sizes:
  *
- *  - 30 byte frames are link setup frames.
- *  - 20 byte frames are data frames.
+ *  - 30 byte frames are link setup frames (sent once at stream start).
+ *  - 24 byte frames are data frames (26-byte frames with a trailing CRC are
+ *    accepted and trimmed to 24 for backwards compatibility).
  *
- * The 20-byte data frame consists of a 16-bit frame number, 128-bit
- * payload, and 16-bit CRC, for a total of 160 bits or 20 bytes.
- *
- * If the modulator receives any other frame size, it will immediately
- * stop transmitting and signal an error condition.
+ * Any other frame size is dropped and reported as ABORTED.
  */
 struct M17Encoder : public Encoder
 {

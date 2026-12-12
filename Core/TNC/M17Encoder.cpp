@@ -169,7 +169,7 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
     // represented on the air, so drop it rather than send a truncated packet.
     const size_t lsf_size = (type == FrameType::FULL_PACKET) ? m17::LSF_SIZE : 0;
     const size_t frame_size = frame->size();
-    if (frame_size <= lsf_size || frame_size - lsf_size > m17::MAX_PACKET_DATA)
+    if (!m17::packet_size_ok(frame_size, lsf_size))
     {
         WARN("M17 packet size %u out of range", static_cast<unsigned>(frame_size));
         notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
@@ -245,6 +245,11 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
             if (ok) state = State::ACTIVE;
         } else {
             WARN("Unexpected LSF frame size = %u", frame->size());
+            // Dropped, not transmitted: report it so an ACK-mode host is not
+            // left waiting for a timeout.  ABORTED is internal only -- under
+            // "no ACK on drop" it posts no host-visible failure, so the host
+            // still relies on its own timeout.
+            notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
             release(frame);
         }
         break;
@@ -271,6 +276,11 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
         }
         break;
     case State::INACTIVE:
+        // The encoder is stopping; the frame will never be transmitted.
+        // Report ABORTED (internal only: under "no ACK on drop" the host sees
+        // nothing and relies on its own timeout) rather than dropping it
+        // silently.
+        notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
         release(frame);
     }
 }
@@ -347,6 +357,15 @@ bool M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
 {
     std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1> packet_frame;
 
+    // Repeat the process_packet() limits in the sender so a direct caller
+    // cannot bypass them.  Checked before add_fcs() or any iterator advance.
+    // Basic mode needs at least one payload byte and at most 823.
+    if (!m17::packet_size_ok(frame->size(), 0))
+    {
+        WARN("M17 basic packet size %u out of range", frame->size());
+        return false;
+    }
+
     if (!frame->complete() && !frame->add_fcs()) return false;
 
     uint8_t frame_number = 0;
@@ -357,11 +376,17 @@ bool M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
         size_t len = std::min(size_t(frame->size()) - i, m17::PACKET_CHUNK_SIZE);
         auto start = it;
         std::advance(it, static_cast<std::ptrdiff_t>(len));
+        bool last = (it == frame->end());
+        // Spec 2.9.1: a non-final frame carries a 5-bit index 0..31, so index
+        // 32 would read as EOF and truncate the packet.  A transmission is at
+        // most 33 frames (823 payload bytes + 2 FCS = 33 x 25), so this can
+        // only trip for a caller that bypassed the size guard above.
+        if (!last && frame_number >= m17::MAX_PACKET_FRAMES - 1) return false;
         packet_frame.fill(0);       // Last chunk is zero padded (spec 2.9.1).
         std::copy(start, it, packet_frame.begin());
         // EOF = 0 carries the frame index; EOF = 1 carries the byte count.
         packet_frame[m17::PACKET_CHUNK_SIZE] =
-            m17::packet_metadata(frame_number, len, it == frame->end());
+            m17::packet_metadata(frame_number, len, last);
         if (!send_packet_frame(packet_frame)) return false;
         frame_number += 1;
         i += len;
@@ -372,6 +397,15 @@ bool M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
 bool M17Encoder::send_full_packet(tnc::hdlc::IoFrame* frame)
 {
     std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1> packet_frame;
+
+    // Full mode carries the 30-byte LSF first, so it needs more than 30 bytes
+    // and at most 823 bytes of payload after it.  Checked before add_fcs() or
+    // any iterator advance.
+    if (!m17::packet_size_ok(frame->size(), m17::LSF_SIZE))
+    {
+        WARN("M17 full packet size %u out of range", frame->size());
+        return false;
+    }
 
     if (!frame->complete() && !frame->add_fcs()) return false;
 
@@ -384,6 +418,9 @@ bool M17Encoder::send_full_packet(tnc::hdlc::IoFrame* frame)
         size_t len = std::min(size_t(frame->size()) - i, m17::PACKET_CHUNK_SIZE);
         auto start = it;
         std::advance(it, static_cast<std::ptrdiff_t>(len));
+        bool last = (it == frame->end());
+        // See send_basic_packet(): a non-final index of 32 is never legal.
+        if (!last && frame_number >= m17::MAX_PACKET_FRAMES - 1) return false;
         packet_frame.fill(0);       // Last chunk is zero padded (spec 2.9.1).
         std::copy(start, it, packet_frame.begin());
         // EOF = 0 carries the frame index; EOF = 1 carries the byte count.

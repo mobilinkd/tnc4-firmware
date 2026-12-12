@@ -29,6 +29,18 @@ constexpr size_t MAX_PACKET_FRAMES = 33;
 // or the number of valid bytes in the frame (EOF = 1).  Bits 1 and 0 are zero.
 constexpr uint8_t PACKET_EOF = 0x80;
 
+// True when `frame_size` bytes (the payload after any LSF, before the 2-byte
+// FCS is added) fit in at most MAX_PACKET_FRAMES packet frames.  `lsf_size` is
+// 0 for basic mode and LSF_SIZE for full mode; full mode therefore needs at
+// least one payload byte after the LSF.  823 payload bytes + 2 FCS is exactly
+// 33 x 25, so every admissible packet ends on or before index 32 and a
+// non-final frame never carries index 32 (which would read as EOF).
+inline constexpr bool packet_size_ok(size_t frame_size, size_t lsf_size)
+{
+    return frame_size > lsf_size
+        && frame_size - lsf_size <= MAX_PACKET_DATA;
+}
+
 inline constexpr size_t packet_frame_count(size_t data_size)
 {
     return (data_size + PACKET_CHUNK_SIZE - 1) / PACKET_CHUNK_SIZE;
