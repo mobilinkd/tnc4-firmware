@@ -168,7 +168,7 @@ struct M17FrameDecoder
     using buffer_t = std::array<int8_t, 368>;
 
     using lsf_conv_buffer_t = std::array<uint8_t, 46>;
-    using lsf_buffer_t = std::array<uint8_t, 30>;
+    using lsf_buffer_t = std::array<uint8_t, m17::LSF_SIZE>;
 
     using bert_buffer_t = std::array<uint8_t, 25>;
 

@@ -164,6 +164,19 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
     using namespace mobilinkd::tnc::kiss;
     using tnc::hdlc::release;
 
+    // Spec 2.9: an optional 30-byte LSF followed by up to 823 bytes of packet
+    // data, in at most 33 packet frames.  Anything outside that range cannot be
+    // represented on the air, so drop it rather than send a truncated packet.
+    const size_t lsf_size = (type == FrameType::FULL_PACKET) ? m17::LSF_SIZE : 0;
+    const size_t frame_size = frame->size();
+    if (frame_size <= lsf_size || frame_size - lsf_size > m17::MAX_PACKET_DATA)
+    {
+        WARN("M17 packet size %u out of range", static_cast<unsigned>(frame_size));
+        notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
+        release(frame);
+        return;
+    }
+
     switch (state)
     {
     case State::IDLE:
@@ -209,7 +222,7 @@ void M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
     switch (state)
     {
     case State::IDLE:
-        if (frame->size() == 30)    // Ignore anything but a 30-byte LSF.
+        if (frame->size() == m17::LSF_SIZE)    // Ignore anything but a 30-byte LSF.
         {
             // todo: check for stream frame type.
             if (!back2back) send_preamble();
@@ -286,7 +299,7 @@ void M17Encoder::send_link_setup()
 
 void M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
 {
-    std::array<uint8_t, 26> packet_frame;
+    std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1> packet_frame;
 
     if (!frame->complete()) frame->add_fcs();
 
@@ -295,12 +308,14 @@ void M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
     size_t i = 0;
     while (it != frame->end())
     {
-        size_t len = std::min(frame->size() - i, size_t(25));
+        size_t len = std::min(size_t(frame->size()) - i, m17::PACKET_CHUNK_SIZE);
         auto start = it;
-        std::advance(it, len);
+        std::advance(it, static_cast<std::ptrdiff_t>(len));
+        packet_frame.fill(0);       // Last chunk is zero padded (spec 2.9.1).
         std::copy(start, it, packet_frame.begin());
-        if (it == frame->end()) frame_number = 32 + len;    // last packet frame.
-        packet_frame[25] = (frame_number << 2);             // 6 bits of last byte.
+        // EOF = 0 carries the frame index; EOF = 1 carries the byte count.
+        packet_frame[m17::PACKET_CHUNK_SIZE] =
+            m17::packet_metadata(frame_number, len, it == frame->end());
         send_packet_frame(packet_frame);
         frame_number += 1;
         i += len;
@@ -309,29 +324,32 @@ void M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
 
 void M17Encoder::send_full_packet(tnc::hdlc::IoFrame* frame)
 {
-    std::array<uint8_t, 26> packet_frame;
+    std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1> packet_frame;
 
     if (!frame->complete()) frame->add_fcs();
 
     uint8_t frame_number = 0;
     auto it = frame->begin();
-    std::advance(it, 30);   // First 30 bytes are link setup frame.
-    size_t i = 0;
+    size_t i = m17::LSF_SIZE;        // First 30 bytes are the link setup frame.
+    std::advance(it, static_cast<std::ptrdiff_t>(i));
     while (it != frame->end())
     {
-        size_t len = std::min(frame->size() - i, size_t(25));
+        size_t len = std::min(size_t(frame->size()) - i, m17::PACKET_CHUNK_SIZE);
         auto start = it;
-        std::advance(it, len);
+        std::advance(it, static_cast<std::ptrdiff_t>(len));
+        packet_frame.fill(0);       // Last chunk is zero padded (spec 2.9.1).
         std::copy(start, it, packet_frame.begin());
-        if (it == frame->end()) frame_number = 32 + len;    // last packet frame.
-        packet_frame[25] = (frame_number << 2);             // 6 bits of last byte.
+        // EOF = 0 carries the frame index; EOF = 1 carries the byte count.
+        packet_frame[m17::PACKET_CHUNK_SIZE] =
+            m17::packet_metadata(frame_number, len, it == frame->end());
         send_packet_frame(packet_frame);
         frame_number += 1;
         i += len;
     }
 }
 
-void M17Encoder::send_packet_frame(const std::array<uint8_t, 26>& packet_frame)
+void M17Encoder::send_packet_frame(
+    const std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1>& packet_frame)
 {
     // Encoder, puncture, interleave & randomize.
     auto encoded = conv_encode(packet_frame, 206);
@@ -423,7 +441,7 @@ void M17Encoder::create_link_setup(tnc::hdlc::IoFrame* frame, FrameType type)
         // First 30 bytes of frame are the LSF.
         {
             auto it = frame->begin();
-            std::advance(it, 30);
+            std::advance(it, static_cast<std::ptrdiff_t>(m17::LSF_SIZE));
             std::copy(frame->begin(), it, current_lsf.begin());
             break;
         }

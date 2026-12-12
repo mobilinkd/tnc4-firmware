@@ -6,6 +6,7 @@
 #include "Encoder.h"
 #include "HdlcFrame.hpp"
 #include "LinkSetupFrame.h"
+#include "M17.h"
 #include "CRC16.h"
 #include "Convolution.h"
 #include "M17Randomizer.h"
@@ -81,7 +82,7 @@ struct M17Encoder : public Encoder
 
 private:
 
-    using lsf_t = std::array<uint8_t, 30>;
+    using lsf_t = std::array<uint8_t, m17::LSF_SIZE>;
     using lich_segment_t = std::array<uint8_t, 12>; // Golay-encoded LICH.
     using bitstream_t = std::array<uint8_t, 48>;    // M17 frame of bits (in bytes).
     using payload_t = std::array<uint8_t, 34>;      // Bytes in the payload of a data frame.
@@ -104,7 +105,7 @@ private:
     void send_link_setup();
     void send_basic_packet(tnc::hdlc::IoFrame*);
     void send_full_packet(tnc::hdlc::IoFrame*);
-    void send_packet_frame(const std::array<uint8_t, 26>& packet_frame);
+    void send_packet_frame(const std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1>&);
     void send_stream(tnc::hdlc::IoFrame*, FrameType type);
 
     void create_link_setup(tnc::hdlc::IoFrame*, FrameType type);

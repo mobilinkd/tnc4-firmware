@@ -1,8 +1,8 @@
 # KISS ACK Mode (Issue #3) — Research + Implementation Plan
 
-**Status:** PLAN ONLY — no code changes made.
+**Status:** PLAN + one prerequisite fix — no ACK-mode code changes yet.
 **Branch:** `feature/ack-mode` (off `master` @ `5385cc7`, which includes #1 refcounting and #2 TX confirmation)
-**Date:** 2026-12-07 (rev 5, 2026-12-11: external review folded in, see §7)
+**Date:** 2026-12-07 (rev 6, 2026-12-11: external review §7; M17 packet framing fix landed)
 **Decisions:** §0 (Rob). Semantics evidence: §1.1. Design shape: §3.0.
 
 ---
@@ -532,12 +532,30 @@ sufficient: something must set `SENT` before that release.
 Separately, `process_stream()` notifies `SENT` and releases the LSF at `:217-218`
 *before* `send_link_setup()` is queued at `:219` — an ACK ahead of commit. Reorder.
 
-**R3. `send_full_packet()` remaining-length bug. VERIFIED, pre-existing.**
+**R3. `send_full_packet()` remaining-length bug. VERIFIED, pre-existing. FIXED 2026-12-11.**
 
 `it` is advanced 30 bytes at `:318` but `i` starts at 0 at `:319`, so
 `frame->size() - i` at `:322` counts the LSF again and `std::advance(it, len)` can pass
 `end()` (UB). `create_link_setup()` FULL_PACKET (`:422-429`) also advances 30 bytes with
 no size check. Not caused by ACK mode, but it decides whether `0x1C` ever ACKs truthfully.
+
+Fixed by introducing `m17::LSF_SIZE`, `PACKET_CHUNK_SIZE`, `MAX_PACKET_DATA`,
+`MAX_PACKET_FRAMES` and `packet_metadata()` in `M17.h`; starting `i` at `LSF_SIZE`;
+casting the `std::advance` distance to `ptrdiff_t` (32-bit target, where `size_t` and
+`ptrdiff_t` are both 32 bits, but the cast keeps the intent explicit); and rejecting a
+frame whose payload is outside 1..823 bytes in `process_packet()` with `ABORTED` so no
+ACK is posted. `LinkSetupFrame::frame_t`, `lsf_t` and `lsf_buffer_t` now derive from
+`LSF_SIZE` instead of carrying their own literal.
+
+**Frame numbering changed in the spec.** M17 v2.2.0 (9 Dec 2026, superseding the 2.0.11
+cover on the published PDF) defines byte 25 as a 1-bit EOF flag plus a 5-bit Packet
+Frame/Byte Counter: the frame index 0..31 while EOF is 0, and the number of valid bytes
+1..25 when EOF is 1. The old "frame number 32+N means last frame" wording is gone.
+The bytes on the air are identical either way, because `(32 + len) << 2` equals
+`0x80 | (len << 2)` for every len in 1..25, so this is a re-interpretation rather than an
+interop break. What is new and normative is the ceiling and the padding: 1..33 packet
+frames, at most 823 bytes of application data, and the last chunk zero padded to 25
+bytes (the firmware previously re-sent stale bytes from the preceding chunk).
 
 **R4. High nibble 8-15 is misrouted and §3.2 truncated it. VERIFIED.**
 
@@ -602,6 +620,12 @@ returned. Suspending the task is not proof.
    implementation. I agree with deleting the fallback, with one caveat: deciding the
    policy does not stop a host from hanging, so the Winlink observation still has to
    happen. Deciding early only stops us from shipping the wrong thing by default.
+4. **Application-layer data type specifier (§3.3.2 of the spec).** Packet Mode data is
+   "a 1..n byte data type specifier ... followed by payload", with 0x01 = AX.25 and
+   0x06 = Winlink. The firmware sends the AX.25 frame straight in with no specifier.
+   Adding 0x01 would be compliant, but it changes what goes on the air and a peer that
+   does not expect it sees a stray leading byte inside the AX.25 frame. Check what other
+   M17 TNCs and Winlink actually transmit before touching this.
 
 ### 7.5 Suggested re-sequence
 
