@@ -95,27 +95,36 @@ void M17Encoder::run()
                 break;
             }
             auto frame = static_cast<IoFrame*>(evt.value.p);
-            switch (frame->source())
+            // Dispatch on the KISS ingress port (command byte high nibble),
+            // not on source(): source() is the RF-origin flag / RX frame tag
+            // and shares bits with RF_DATA.  A frame with no ingress port (off
+            // the air, or built internally) reads as port 0 = basic packet.
+            switch (frame->port())
             {
             case 0x00: // Basic packet data
                 delay_ms = ((frame->size() / 25) + 1) * 40;
                 start = osKernelSysTick();
                 process_packet(frame, FrameType::BASIC_PACKET);
                 break;
-            case 0x10: // Encapsulated packet data
+            case 0x01: // Encapsulated packet data
                 delay_ms = (frame->size() / 25) * 40;
                 start = osKernelSysTick();
                 process_packet(frame, FrameType::FULL_PACKET);
                 break;
-            case 0x20: // Voice stream
+            case 0x02: // Voice stream
                 if (back2back) delay_ms += 40;
                 else delay_ms = 80 + tnc::kiss::settings().txdelay * 10;
                 start = osKernelSysTick();
                 process_stream(frame, FrameType::VOICE_STREAM);
                 break;
             default:
+                // Unknown selector: report it (internal only -- under
+                // "no ACK on drop" the host sees nothing) rather than
+                // releasing silently.
+                WARN("M17 unknown KISS port %u; dropping frame",
+                    static_cast<unsigned>(frame->port()));
+                notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
                 release(frame);
-                // ignore it
             }
 
             evt = osMessagePeek(input_queue, delay_ms);

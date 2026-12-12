@@ -56,7 +56,10 @@ void UsbPort::add_char(uint8_t c)
         break;
     case WAIT_FRAME_TYPE:
         if (c == FEND) break;   // Still waiting for FRAME_TYPE.
+        // Keep the KISS ingress port (high nibble) separate from the command
+        // (low nibble): the port must never share bits with RF_DATA.
         frame_->type(c);
+        frame_->port(c >> 4);
         state_ = WAIT_FEND;
         break;
     case WAIT_FEND:
@@ -65,7 +68,6 @@ void UsbPort::add_char(uint8_t c)
             state_ = WAIT_ESCAPED;
             break;
         case FEND:
-            frame_->source(frame_->source() & 7);
             osMessagePut(ioEventQueueHandle, reinterpret_cast<uint32_t>(frame_),
                 osWaitForever);
             frame_ = hdlc::acquire_wait();

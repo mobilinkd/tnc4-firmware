@@ -53,6 +53,7 @@ private:
     int fcs_{-2};
     bool complete_{false};
     uint8_t frame_type_{Type::DATA};
+    uint8_t kiss_port_{0};      // KISS ingress port (command byte high nibble).
     uint8_t ref_count_{1};
     osMessageQId tx_completion_queue_{0};
     TxResult tx_result_{TxResult::NONE};
@@ -92,14 +93,25 @@ private:
 public:
     Frame()
     : list_base_hook<>(), data_(), crc_(-1), fcs_(-2), complete_(false),
-      ref_count_(1)
+      kiss_port_(0), ref_count_(1)
     {}
 
+    // type() is the low nibble: the KISS command / HDLC frame type.  source()
+    // is the high nibble: the RF-origin flag plus the RX frame tag.  Both
+    // setters assign their nibble; neither ORs, so a second call cannot leave
+    // stale bits behind.  The KISS ingress port is kept separately in
+    // kiss_port_ -- it must never share bits with RF_DATA.
     uint8_t type() const {return frame_type_ & 0x0F;}
-    void type(uint8_t t) {frame_type_ |= ((frame_type_ & 0xF0) | t);}
+    void type(uint8_t t) {frame_type_ = (frame_type_ & 0xF0) | (t & 0x0F);}
 
     uint8_t source() const {return frame_type_ & 0xF0;}
-    void source(uint8_t s) {frame_type_ |= ((frame_type_ & 0x0F) | s);}
+    void source(uint8_t s) {frame_type_ = (frame_type_ & 0x0F) | (s & 0xF0);}
+
+    // KISS ingress port: the high nibble of the command byte as received from
+    // the host.  Zero for anything not produced by a KISS parser (frames off
+    // the air, frames built internally), which reads as basic packet mode.
+    uint8_t port() const {return kiss_port_;}
+    void port(uint8_t p) {kiss_port_ = p & 0x0F;}
 
     osMessageQId tx_completion_queue() const { return tx_completion_queue_; }
     void tx_completion_queue(osMessageQId q) { tx_completion_queue_ = q; }
@@ -113,6 +125,7 @@ public:
         fcs_ = -2;
         complete_ = false;
         frame_type_ = 0;    // RF_DATA.
+        kiss_port_ = 0;
         ref_count_ = 1;
         tx_completion_queue_ = 0;
         tx_result_ = TxResult::NONE;
