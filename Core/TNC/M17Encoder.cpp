@@ -137,7 +137,7 @@ void M17Encoder::run()
                     WARN("Timed out waiting for packet (%lums).", delay_ms);
                     size_t counter = 5;
                     do {
-                        send_link_setup();
+                        if (!send_link_setup()) WARN("M17 keep-alive LSF failed; retrying");
                         evt = osMessagePeek(input_queue, 40);
                     } while (evt.status != osEventMessage && --counter != 0);
 
@@ -327,7 +327,16 @@ static bool queue_air_frame(mobilinkd::tnc::hdlc::IoFrame* frame, const char* wh
 
 bool M17Encoder::send_preamble()
 {
-    auto frame = tnc::hdlc::acquire_wait();
+    // Non-blocking: this runs in modulatorTask at AboveNormal, while the task
+    // that recycles air frames (encoderTask) is Normal.  osThreadYield() cannot
+    // hand the CPU to a lower-priority task, so blocking here on an empty pool
+    // would wedge the firmware rather than wait for a frame to come back.
+    auto frame = tnc::hdlc::try_acquire();
+    if (frame == nullptr)
+    {
+        WARN("M17 frame pool empty; dropping preamble");
+        return false;
+    }
     bool ok = true;
     for (size_t i = 0; i != 48; ++i)
     {
@@ -345,7 +354,16 @@ bool M17Encoder::send_preamble()
 bool M17Encoder::send_link_setup()
 {
     m17_frame.fill(0);
-    auto frame = tnc::hdlc::acquire_wait();
+
+    // Non-blocking for the same reason as send_preamble(): see there.  In the
+    // stream-start path this matters most, because A1's reordering keeps the
+    // host frame's descriptor and chunk live until after the LSF is queued.
+    auto frame = tnc::hdlc::try_acquire();
+    if (frame == nullptr)
+    {
+        WARN("M17 frame pool empty; dropping LSF");
+        return false;
+    }
 
     // Encoder, puncture, interleave & randomize.
     auto encoded = conv_encode(current_lsf);
@@ -452,7 +470,13 @@ bool M17Encoder::send_packet_frame(
     interleaver.interleave(m17_frame);
     randomizer(m17_frame);
 
-    auto frame = tnc::hdlc::acquire_wait();
+    // Non-blocking for the same reason as send_preamble(): see there.
+    auto frame = tnc::hdlc::try_acquire();
+    if (frame == nullptr)
+    {
+        WARN("M17 frame pool empty; dropping packet frame");
+        return false;
+    }
 
     bool ok = append(frame, m17::PACKET_SYNC);
     ok = append(frame, m17_frame) && ok;
@@ -691,7 +715,13 @@ tnc::hdlc::IoFrame* M17Encoder::create_bert_frame() {
     interleaver.interleave(m17_frame);
     randomizer(m17_frame);
 
-    auto frame = tnc::hdlc::acquire_wait();
+    auto frame = tnc::hdlc::try_acquire();
+
+    if (frame == nullptr)
+    {
+        WARN("M17 frame pool empty; dropping BERT frame");
+        return nullptr;
+    }
 
     for (auto c : m17::BERT_SYNC) frame->push_back(c);
     for (auto c : m17_frame) frame->push_back(c);
