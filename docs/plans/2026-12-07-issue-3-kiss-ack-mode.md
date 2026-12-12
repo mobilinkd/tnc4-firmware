@@ -2,7 +2,7 @@
 
 **Status:** PLAN + one prerequisite fix — no ACK-mode code changes yet.
 **Branch:** `feature/ack-mode` (off `master` @ `5385cc7`, which includes #1 refcounting and #2 TX confirmation)
-**Date:** 2026-12-07 (rev 6, 2026-12-11: external review §7; M17 packet framing fix landed)
+**Date:** 2026-12-07 (rev 7, 2026-12-11: review findings scoped into T7; M17 packet framing fix landed in `ce291c8`)
 **Decisions:** §0 (Rob). Semantics evidence: §1.1. Design shape: §3.0.
 
 ---
@@ -407,16 +407,90 @@ gets a `0x1C` reply.
   `release()`
 * Verify: digipeater completion path unaffected
 
-### T7 — M17 commit ordering and state
-* `notify_completion` in both encoders: set `tx_result_` unconditionally
-* `Core/TNC/M17Encoder.cpp:158-202` (`process_packet`): `ABORTED` on the
-  protocol-violation and bad-state branches
-* `Core/TNC/M17Encoder.cpp:210-220` (`process_stream` LSF): release after
-  `send_link_setup()`
-* `Core/TNC/M17Encoder.cpp` (`send_stream`): preserve ack fields across `clear()`
-* `encoderTask`: no change
-* Verify: `0x0C`, `0x1C`, `0x2C` each ACK exactly once; internal frames never ACK; pool
-  intact in all three modes
+### T7 — M17: report submission, not intent (§7 R1, R2)
+
+The ACK contract is "committed to the transmitter". M17 cannot honour that today.
+The subframe helpers are fire-and-forget (`send_preamble`, `send_link_setup`,
+`send_packet_frame` all return `void` and only log a failed `osMessagePut`), and the
+voice path releases its carrier frame with no `tx_result` at all. T7 is therefore not
+a reordering exercise, it is a reporting exercise. Line numbers are against `ce291c8`.
+
+**T7.1 — subframe helpers report success**
+
+`bool send_preamble()`, `bool send_link_setup()`, `bool send_packet_frame(...)`,
+`bool send_basic_packet(...)`, `bool send_full_packet(...)`: `true` when every required
+subframe reached `m17EncoderInputQueueHandle`.
+
+* Preamble failure is logged but non-fatal: the LSF sync burst still acquires.
+* LSF failure is fatal: skip the data frames, they are undecodable without it.
+* A missing data subframe is fatal: the packet cannot be reassembled without it.
+
+**T7.2 — `process_packet` reports the aggregate**
+
+* `bool ok = send_preamble(); ok = send_link_setup() && ok;` then the packet body,
+  folding each `send_packet_frame()` result into `ok`.
+* Single exit: `notify_completion(frame, ok ? SENT : ABORTED); release(frame);`
+  at `:213-214`. One release, one completion.
+* The `State::ACTIVE` protocol-violation branch (`:205-209`) and the `default` bad-state
+  branch (`:210-212`) currently fall through to the unconditional `SENT` at `:213`. Both
+  must notify `ABORTED` and release instead: the frame was never submitted.
+* CSMA timeout (`:189-190`) and the out-of-range size guard (`:167-177`) already notify
+  their result and release. Leave them; they post no ACK.
+
+**T7.3 — voice stream: set `SENT` before the release in `encoderTask`**
+
+`encoderTask` (`:583-608`) releases the carrier frame at `:607` with `tx_result` still
+`NONE`, so a `0x2C` frame can never post an ACK. Set `SENT` immediately before that
+release. Internal frames (preamble, LSF, packet subframes, BERT) never carry
+`kiss_ack_req`, so an unconditional set is safe there.
+
+**T7.4 — `send_stream` must carry the ack request across `clear()`**
+
+`frame->clear()` at `:399` resets `frame_type_`, `tx_completion_queue_`, `tx_result_`
+and `ref_count_`, and will wipe the new ack fields. Save `{req, ack0, ack1, port}`
+before `:399` and restore them after `:401`.
+Do **not** restore `tx_result_` or `tx_completion_queue_`: `clear()` is right to reset
+those, and a stale `SENT` is exactly the false ACK this section exists to prevent.
+If `osMessagePut` at `:407` fails, `send_stream` releases the carrier itself at `:413`
+with `tx_result` `NONE` — correct per decision 1, no ACK, but the host is left waiting,
+so this is the path the host-side guard timer has to cover.
+
+**T7.5 — `process_stream` LSF ordering**
+
+`:230-232` notifies `SENT` and releases the host LSF frame *before* `send_link_setup()`
+is queued. Reorder to:
+
+```cpp
+bool ok = (!back2back) ? send_preamble() : true;
+create_link_setup(frame, type);
+ok = send_link_setup() && ok;
+notify_completion(frame, ok ? TxResult::SENT : TxResult::ABORTED);
+release(frame);
+if (ok) state = State::ACTIVE;
+```
+
+**T7.6 — release-site inventory (do not re-derive)**
+
+| site | frame | result set | ACK? |
+|---|---|---|---|
+| `:117` `run()` default | host | none | no — unknown source selector |
+| `:131` keep-alive LSF | internal | none | no |
+| `:175-176` size guard | host | `ABORTED` | no |
+| `:189-190` CSMA timeout | host | `CSMA_TIMEOUT` | no |
+| `:213-214` packet commit | host | `SENT`/`ABORTED` | **yes, once** |
+| `:230-231` stream LSF | host | `SENT`/`ABORTED` | **yes, once** |
+| `:236` bad LSF size | host | none | no |
+| `:253` bad audio size | host | none | no |
+| `:257` `INACTIVE` | host | none | no |
+| `:271` preamble queue fail | internal | none | no |
+| `:295` LSF queue fail | internal | none | no |
+| `:371` subframe queue fail | internal | none | no |
+| `:413` stream queue fail | host (carrier) | none | no, by design |
+| `:607` encoder release | host carrier (0x2C) | **none today** | **yes after T7.3** |
+
+**Verify:** `0x0C`, `0x1C`, `0x2C` each ACK exactly once; internal frames never ACK;
+an injected `osMessagePut` failure in the LSF or a data subframe produces `ABORTED` and
+no ACK; the pool returns to capacity in all three modes.
 
 ### T8 — Fix the CSMA timeout bug (§5.3)
 * `Core/TNC/HDLCEncoder.hpp:158-180`: the counter must advance even when
@@ -489,6 +563,12 @@ gets a `0x1C` reply.
 11. **A digipeater reference delays the ACK to the final release.** Still exactly once.
     Not an issue on `master` (no digi fork), but check when the digipeater branch lands.
 12. **No `TOCALL` / `KISS_API_VERSION` change** per decision 6.
+13. **`acquire_wait()` spins forever on an empty frame pool.** All four M17 subframe
+    builders call it (`M17Encoder.cpp:263, 279, 360, 572`), so a pool exhaustion stalls
+    the encoder inside `process_packet()` with the host frame still owned and no
+    completion reported. That is a hang rather than a false ACK, but under ACK mode it
+    is indistinguishable from a lost frame until the guard timer fires. Out of scope for
+    T1–T11; it must be in the T9 documentation and the T10 pool-leak check.
 
 ---
 
@@ -511,26 +591,39 @@ She did **not** build, run hardware, stress a transport, or test Winlink, so T11
 the only real proof. Every `file:line` below was re-checked by me against the tree;
 nothing here is taken on the reviewer's word. Items marked VERIFIED are confirmed.
 
+Status: **R3 fixed** in `ce291c8`; **R1 and R2 scoped into T7** (T7.1–T7.5) because they
+are M17 encoder work, not reordering; **R4–R8 open**. Line numbers in this section are
+against `ce291c8`.
+
 ### 7.1 Blockers
 
-**R1. M17 reports SENT without proof of submission — T7 is not sufficient. VERIFIED.**
+**R1. M17 reports SENT without proof of submission — T7 was not sufficient. VERIFIED.**
 
 `send_preamble()`, `send_link_setup()` and `send_packet_frame()` all return `void`.
 On an `osMessagePut` failure each releases the subframe and logs, and the caller cannot
-see it (`M17Encoder.cpp:248-356`). `process_packet()` then calls
-`notify_completion(frame, SENT)` unconditionally at `:200`. A frame whose LSF or one
-data subframe never reached the encoder queue is still acked.
-Fix: return `bool` from the three helpers, propagate through `process_packet()`, and
-report `ABORTED` if any required subframe failed to queue.
+see it (`M17Encoder.cpp:261-374`). `process_packet()` then calls
+`notify_completion(frame, SENT)` unconditionally at `:213`, and the `State::ACTIVE`
+protocol-violation and `default` bad-state branches fall through to it as well. A frame
+whose LSF or one data subframe never reached the encoder queue is still acked, and so is
+one that was never submitted at all.
+
+Scoped in **T7.1/T7.2**: `bool` returns from every subframe helper, folded into one `ok`
+at the single exit, with `ABORTED` on the two fall-through branches. Preamble failure is
+deliberately tolerated (the LSF sync burst still acquires); LSF or data-subframe failure
+is fatal.
 
 **R2. Voice stream never ACKs, and its LSF ACKs too early. VERIFIED.**
 
-`send_stream()` recycles the caller's frame (`frame->clear()` at `:381`) and queues it;
-`encoderTask` releases it at `:589` with no `tx_result`, so the choke point sees `NONE`
-and posts nothing. T7's "preserve ack fields across `clear()`" is necessary but not
-sufficient: something must set `SENT` before that release.
-Separately, `process_stream()` notifies `SENT` and releases the LSF at `:217-218`
-*before* `send_link_setup()` is queued at `:219` — an ACK ahead of commit. Reorder.
+`send_stream()` recycles the caller's frame (`frame->clear()` at `:399`) and queues it;
+`encoderTask` releases it at `:607` with `tx_result` still `NONE`, so the choke point
+sees `NONE` and posts nothing. Preserving ack fields across `clear()` is necessary but
+not sufficient: something has to set `SENT` before that release.
+Separately, `process_stream()` notifies `SENT` and releases the LSF at `:230-231`
+*before* `send_link_setup()` is queued at `:232` — an ACK ahead of commit.
+
+Scoped in **T7.3–T7.5**: `SENT` before the encoder release; save/restore
+`{req, ack0, ack1, port}` around `clear()` while leaving `tx_result` and the completion
+queue cleared; reorder the LSF path and set `ACTIVE` only when the LSF actually queued.
 
 **R3. `send_full_packet()` remaining-length bug. VERIFIED, pre-existing. FIXED 2026-12-11.**
 
