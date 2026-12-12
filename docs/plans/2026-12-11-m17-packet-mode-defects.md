@@ -96,3 +96,57 @@ it.
 in `ce291c8` (it was re-sending stale bytes from the previous chunk in the last frame's
 tail). This item is the host-buffer version of the same mistake, and it is worse.
 
+---
+
+## D3 — Frame counters: bounded by luck in packet mode, unowned in stream mode
+
+### Packet mode
+
+Spec 2.9.1 (v2.2.0) defines byte 25 as a 1-bit EOF flag plus a 5-bit Packet Frame/Byte
+Counter: the frame index `0..31` while EOF is 0, the valid-byte count `1..25` when EOF
+is 1. A transmission is 1 to 33 packet frames carrying at most 823 bytes, and the last
+chunk is zero padded.
+
+`ce291c8` encoded this properly in `m17::packet_metadata()` (`M17.h`) and enforced the
+ceiling once, in `process_packet()` (`M17Encoder.cpp:167-177`): payload larger than
+`m17::MAX_PACKET_DATA` is rejected with `ABORTED`. 823 data bytes plus the 2-byte FCS is
+exactly 33 x 25, so non-final indices top out at 31 and the encoding cannot collide with
+EOF.
+
+What is still missing:
+
+* Nothing asserts `frame_number < 32` inside the loops
+  (`M17Encoder.cpp:309-322` and `:335-348`). The guard is at the caller, so any future
+  direct caller of `send_basic_packet()` / `send_full_packet()` gets a frame index of 32
+  that reads as EOF on the air, silently truncating the packet. One `if` per iteration
+  would make the invariant local instead of a convention.
+* The 33-frame ceiling is not stated anywhere a reader of the sender would find it; it
+  is implied by `MAX_PACKET_DATA`.
+* No regression test exists in the tree. The one written during review lives outside the
+  repo and covers 1..825 bytes, the EOF encoding, wire compatibility with the old
+  `(32 + len) << 2` trick, and the guard cases.
+
+### Stream mode
+
+The 16-bit stream Frame Number is **inside the host's 18-byte payload**, not generated
+by the encoder. The only thing the firmware does with it is inspect the MSB for
+end-of-stream at `M17Encoder.cpp:390` (`if (data[0] & 0x80) state = State::IDLE;`).
+
+Nothing validates monotonicity, the `0x7FFF` wrap, or that a payload frame does not have
+the EOS bit set. A host that sets EOS one frame early ends the stream; the next audio
+frame arrives while `state == INACTIVE`, hits `:225` (needs 30 bytes for an LSF), and is
+released at `:256-257` with no completion and no ACK. Under ACK mode that is a silently
+dropped frame in the middle of a voice session, and the TNC has no way to tell the host
+it happened.
+
+**Fix sketch:** assert the frame index bound in both packet loops; state the 33-frame
+limit next to `MAX_PACKET_DATA` and assert it in the senders too; decide whether stream
+FN validation belongs in the TNC at all (I would say no — it is host data — but the
+release-on-INACTIVE path should report `ABORTED` so an ACK-mode host learns the stream
+died). Commit the packet framing test to the tree with a host build target.
+
+**Test:** 823-byte payload produces 33 frames, indices 0..31, last EOF with count 25,
+zero padding; 824 bytes is rejected; a voice frame delivered while `INACTIVE` reports
+`ABORTED` and does not post an ACK.
+
+
