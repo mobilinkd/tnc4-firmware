@@ -54,3 +54,45 @@ is not the expected one.
 
 **Test:** fill the chunk pool, submit a frame, assert `ABORTED`, no ACK, and full pool
 recovery afterwards. Repeat for the preamble, LSF and data-frame paths.
+
+---
+
+## D2 — `send_stream()` recycles the host's frame as the air frame
+
+`M17Encoder.cpp:376-416`. The voice path takes the `IoFrame` handed up from KISS, reads
+the 24-byte payload, then at `:399` calls `frame->clear()` and rebuilds *that same
+buffer* as the 50-byte air frame (STREAM_SYNC + 46 bytes, plus EOT_SYNC when ending),
+and queues it at `:407-410`. `encoderTask` releases it after the modulator has consumed
+it, at `:607`.
+
+Four consequences, in increasing order of nastiness:
+
+1. **The host payload is destroyed** at `clear()`, so anything the KISS layer needed to
+   remember about that frame — the ack bytes, the port nibble, the completion queue,
+   `tx_result` — is gone unless it is copied out first. That is why T7.4 in the ACK plan
+   has to save and restore those fields around `:399`. Any future per-frame metadata
+   inherits the same trap.
+2. **The buffer's return to the pool is coupled to air time.** A 24-byte host frame that
+   would otherwise be released immediately is held for the ~40 ms of modulator output,
+   plus whatever is queued behind it. At 25 frames per second that is the steady state,
+   but it means the pool holds `in-flight audio + KISS backlog` rather than just the
+   backlog, and `acquire_wait()` spinning (`M17Encoder.cpp:263, 279, 360, 574`) turns a
+   pool shortfall into a stall.
+3. **The ACK contract gets a special case.** Every other host frame is acked at the end
+   of `process_packet()`; a voice frame is acked from `encoderTask` instead, after the
+   last byte is queued to the modulator, because there is nowhere else the release
+   happens. That is two choke points instead of one, and the reason T7.3 exists.
+4. `resize()` at `:247` only lowers `size_` and does not free the chunk it drops
+   (`SegmentedBuffer.hpp:83-98`), so the 26-byte "old-style with CRC" path holds an
+   extra chunk until `clear()` gets around to releasing the whole thing.
+
+**Fix sketch:** build the air frame in a frame acquired separately, copy the payload
+out, and release the host frame at the commit point like every other path. That removes
+the metadata save/restore, the second release site, and the lifetime coupling in one
+move. If it stays, T7.4 has to be right forever and every new field has to know about
+it.
+
+**Note:** the `packet_frame` scratch array reuse in the packet loops was already fixed
+in `ce291c8` (it was re-sending stale bytes from the previous chunk in the last frame's
+tail). This item is the host-buffer version of the same mistake, and it is worse.
+
