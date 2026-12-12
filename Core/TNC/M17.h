@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstddef>
@@ -49,6 +50,20 @@ inline constexpr size_t packet_frame_count(size_t data_size)
 inline constexpr uint8_t packet_metadata(uint8_t frame_number, size_t len, bool last)
 {
     return last ? uint8_t(PACKET_EOF | (len << 2)) : uint8_t(frame_number << 2);
+}
+
+// Build one 25-byte packet frame plus its metadata byte.  A short final chunk is
+// zero padded (spec 2.9.1); without the fill the tail carries whatever the
+// previous chunk left in the scratch array, which is the defect the framing fix
+// addressed.  Shared with the host test so that fill cannot be removed without
+// the test noticing.
+template <typename IT>
+inline void build_packet_chunk(std::array<uint8_t, PACKET_CHUNK_SIZE + 1>& out,
+    IT first, IT end, size_t len, uint8_t frame_number, bool is_last)
+{
+    out.fill(0);
+    std::copy(first, end, out.begin());
+    out[PACKET_CHUNK_SIZE] = packet_metadata(frame_number, len, is_last);
 }
 
 

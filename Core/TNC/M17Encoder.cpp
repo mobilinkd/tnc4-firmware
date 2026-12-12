@@ -433,11 +433,8 @@ bool M17Encoder::send_basic_packet(tnc::hdlc::IoFrame* frame)
         // most 33 frames (823 payload bytes + 2 FCS = 33 x 25), so this can
         // only trip for a caller that bypassed the size guard above.
         if (!last && frame_number >= m17::MAX_PACKET_FRAMES - 1) return false;
-        packet_frame.fill(0);       // Last chunk is zero padded (spec 2.9.1).
-        std::copy(start, it, packet_frame.begin());
-        // EOF = 0 carries the frame index; EOF = 1 carries the byte count.
-        packet_frame[m17::PACKET_CHUNK_SIZE] =
-            m17::packet_metadata(frame_number, len, last);
+        // Zero pads a short final chunk; see m17::build_packet_chunk().
+        m17::build_packet_chunk(packet_frame, start, it, len, frame_number, last);
         if (!send_packet_frame(packet_frame)) return false;
         frame_number += 1;
         i += len;
@@ -474,11 +471,8 @@ bool M17Encoder::send_full_packet(tnc::hdlc::IoFrame* frame)
         bool last = (it == frame->end());
         // See send_basic_packet(): a non-final index of 32 is never legal.
         if (!last && frame_number >= m17::MAX_PACKET_FRAMES - 1) return false;
-        packet_frame.fill(0);       // Last chunk is zero padded (spec 2.9.1).
-        std::copy(start, it, packet_frame.begin());
-        // EOF = 0 carries the frame index; EOF = 1 carries the byte count.
-        packet_frame[m17::PACKET_CHUNK_SIZE] =
-            m17::packet_metadata(frame_number, len, it == frame->end());
+        // Zero pads a short final chunk; see m17::build_packet_chunk().
+        m17::build_packet_chunk(packet_frame, start, it, len, frame_number, last);
         if (!send_packet_frame(packet_frame)) return false;
         frame_number += 1;
         i += len;

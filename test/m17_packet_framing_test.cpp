@@ -131,6 +131,40 @@ void check_size_guards()
     CHECK(824 + 2 > MAX_PACKET_FRAMES * PACKET_CHUNK_SIZE);
 }
 
+void check_chunk_padding()
+{
+    using namespace mobilinkd::m17;
+
+    std::array<uint8_t, PACKET_CHUNK_SIZE> src;
+    for (size_t i = 0; i != src.size(); ++i) src[i] = uint8_t(0xA0 + i);
+
+    // A short final chunk must be zero padded.  The destination is pre-dirtied
+    // so that a missing fill shows up as stale bytes -- the exact defect the
+    // framing fix addressed (the tail of the last chunk used to carry bytes from
+    // the preceding chunk onto the air).
+    std::array<uint8_t, PACKET_CHUNK_SIZE + 1> chunk;
+    chunk.fill(0xAA);
+    build_packet_chunk(chunk, src.begin(), src.begin() + 12, 12, 7, true);
+
+    for (size_t i = 0; i != 12; ++i) CHECK(chunk[i] == src[i]);
+    for (size_t i = 12; i != PACKET_CHUNK_SIZE; ++i) CHECK(chunk[i] == 0);
+    CHECK(chunk[PACKET_CHUNK_SIZE] == packet_metadata(7, 12, true));
+
+    // A full chunk copies every byte and pads nothing.
+    chunk.fill(0xAA);
+    build_packet_chunk(chunk, src.begin(), src.end(), PACKET_CHUNK_SIZE, 3, false);
+
+    for (size_t i = 0; i != PACKET_CHUNK_SIZE; ++i) CHECK(chunk[i] == src[i]);
+    CHECK(chunk[PACKET_CHUNK_SIZE] == packet_metadata(3, PACKET_CHUNK_SIZE, false));
+
+    // The single-byte tail is the other extreme of the padding path.
+    chunk.fill(0xAA);
+    build_packet_chunk(chunk, src.begin(), src.begin() + 1, 1, 31, false);
+
+    CHECK(chunk[0] == src[0]);
+    for (size_t i = 1; i != PACKET_CHUNK_SIZE; ++i) CHECK(chunk[i] == 0);
+}
+
 } // namespace
 
 int main()
@@ -145,6 +179,7 @@ int main()
 
     check_max_size();
     check_size_guards();
+    check_chunk_padding();
 
     if (failures != 0)
     {
