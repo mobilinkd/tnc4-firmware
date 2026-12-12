@@ -149,4 +149,60 @@ died). Commit the packet framing test to the tree with a host build target.
 zero padding; 824 bytes is rejected; a voice frame delivered while `INACTIVE` reports
 `ABORTED` and does not post an ACK.
 
+---
 
+## D4 — The frame-type nibble shares bits with `RF_DATA`
+
+Three selectors reach the M17 encoder, all carried in the KISS command byte's high
+nibble and read back through `IoFrame::source()` (`frame_type_ & 0xF0`):
+
+| KISS cmd | `source()` | path | meaning |
+|---|---|---|---|
+| `0x0C` | `0x00` | `process_packet(BASIC_PACKET)` | TNC synthesizes the LSF |
+| `0x1C` | `0x10` | `process_packet(FULL_PACKET)` | host supplies the 30-byte LSF first |
+| `0x2C` | `0x20` | `process_stream(VOICE_STREAM)` | 24-byte audio frame |
+| anything else | — | `run()` default | released, no completion, no ACK |
+
+`M17Encoder::run()` dispatches on `frame->source()` at `M17Encoder.cpp:98-119`.
+
+**The collision.** `IoFrame::Source::RF_DATA` is `0x80` (`HdlcFrame.hpp:48`) and
+`IOEventTask.cpp:590` tests `frame->source() & RF_DATA` *before* the data gate, so any
+host command byte from `0x8C` to `0xFC` is written to the RF output instead of the TX
+path. The ACK plan captures the full high nibble for the reply (decision 3), which makes
+`0x8C` a legal value to echo — and today it never reaches the encoder at all.
+
+**Why `type()` cannot answer the question.** `type()` masks `frame_type_ & 0x0F`
+(`HdlcFrame.hpp:98`), so `0x0C`, `0x1C` and `0x2C` are indistinguishable after masking —
+they all compare equal to `FRAME_DATA_ACK`. The selector must always be read from
+`source()`, and any code that tests `type() == 0x0C` is testing "is this data", not
+"which data".
+
+**Why the setters are dangerous.** `source(uint8_t s)` is
+`frame_type_ |= ((frame_type_ & 0x0F) | s)` and `type(uint8_t t)` has the same shape
+(`HdlcFrame.hpp:98-102`). They OR instead of assigning, so a second call cannot clear a
+previously set bit. The port nibble survives today only because nothing clears
+`frame_type_` between capture and dispatch; that is a coincidence, not a design. The ACK
+plan captures the port at `WAIT_FRAME_TYPE` for exactly this reason.
+
+**Scope is narrower than it looks.** Everything the TNC sends arrived over KISS as
+AX.25, so the nibble is not a payload-type selector at all: `0x00` means "TNC builds the
+LSF for this AX.25 frame", `0x10` means "the host already sent me one", and `0x20` is
+voice, which is never AX.25. That also makes the spec 3.3.2 data type specifier a
+constant — `0x01` (AX.25) — if we decide to emit one; it would still change the on-air
+bytes for every packet, so it needs an interoperability check before it lands.
+
+**Fix sketch:**
+
+1. Stop sharing bits: keep the KISS ingress nibble/port in its own field (or clear the
+   ingress nibble before the `RF_DATA` test), so `0x8C` is routed as host data and the
+   RF-origin flag means only "this frame came off the air".
+2. Make `source()` and `type()` assign rather than OR. Assert the invariant in a
+   debug build either way.
+3. Map the three selectors explicitly in `run()` and report `ABORTED` (no ACK) for
+   anything else instead of silently releasing, so an ACK-mode host is not left waiting
+   with no explanation.
+4. Decide on the AX.25 data type specifier (0x01) separately, with a bench test against
+   another M17 implementation.
+
+**Test:** a host `0x8C` frame reaches the TX path and is acked on port 8; an unknown
+selector (`0x3C`) reports `ABORTED` with no ACK; `0x1C` shorter than 30 bytes is rejected.
