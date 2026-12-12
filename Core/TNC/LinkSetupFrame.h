@@ -7,6 +7,8 @@
 #include <string_view> // Don't have std::span in C++17.
 #include <stdexcept>
 
+#include "M17.h"
+
 namespace mobilinkd
 {
 
@@ -14,7 +16,7 @@ struct LinkSetupFrame
 {
     using call_t = std::array<char,10>;             // NUL-terminated C-string.
     using encoded_call_t = std::array<uint8_t, 6>;
-    using frame_t = std::array<uint8_t, 30>;
+    using frame_t = std::array<uint8_t, m17::LSF_SIZE>;
     using nonce_t = std::string_view;               // std::span would be better here.
 
     enum TxType { PACKET, STREAM };
