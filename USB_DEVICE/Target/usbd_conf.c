@@ -240,7 +240,7 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
   {
     USB_OTG_DeviceTypeDef* dev = (USB_OTG_DeviceTypeDef*)
         ((uint32_t)hpcd->Instance + USB_OTG_DEVICE_BASE);
-    dev->DOEPMSK &= ~(1UL << 13);
+    dev->DOEPMSK &= ~USB_OTG_DOEPMSK_NAKM;
   }
 
   if ( hpcd->Init.speed != PCD_SPEED_FULL)

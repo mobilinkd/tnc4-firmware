@@ -176,17 +176,17 @@ void UsbPort::run()
 uint32_t cdcTaskBuffer[ 128 ] __attribute__((section(".safedata")));
 osStaticThreadDef_t cdcTaskControlBlock;
 
-// Depth 16 so a back-to-back burst of KISS frames (one USB packet each) can
-// be queued while the CDC task parses.  The RX ring leaves one slot armed, so
-// at most 15 entries are queued.
-uint8_t cdcQueueBuffer[ 16 * sizeof( void* ) ];
+// One queue entry per committed RX ring slot.  The ring keeps one slot armed,
+// so at most CDC_RX_RING_SIZE - 1 packets can be queued or being parsed; a
+// queue depth of CDC_RX_RING_SIZE ensures the queue is never the bottleneck.
+uint8_t cdcQueueBuffer[ CDC_RX_RING_SIZE * sizeof( void* ) ];
 osStaticMessageQDef_t cdcQueueControlBlock;
 
 void UsbPort::init()
 {
     if (cdcTaskHandle_) return;
 
-    osMessageQStaticDef(cdcQueue, 16, void*, cdcQueueBuffer, &cdcQueueControlBlock);
+    osMessageQStaticDef(cdcQueue, CDC_RX_RING_SIZE, void*, cdcQueueBuffer, &cdcQueueControlBlock);
     queue_ = osMessageCreate(osMessageQ(cdcQueue), 0);
 
     osMutexDef(usbMutex);
