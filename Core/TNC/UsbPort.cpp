@@ -2,6 +2,7 @@
 // All rights reserved.
 
 #include "UsbPort.hpp"
+#include "UsbPort.h"
 #include "HdlcFrame.hpp"
 #include "Kiss.hpp"
 #include "Log.h"
@@ -15,25 +16,59 @@ extern "C" void TNC_Error_Handler(int dev, int err);
 extern osMessageQId ioEventQueueHandle;
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
+// Receive ring for USB CDC OUT packets.  The ISR owns the OUT endpoint and
+// advances cdcRxHead; cdcTask consumes slots and advances cdcRxTail.  One slot
+// always stays armed for the next USB packet, so at most CDC_RX_RING_SIZE - 1
+// packets are queued or being parsed.
+//
+// Re-arming must happen in the ISR.  Deferring it to cdcTask leaves EP1 OUT
+// disabled while the host has a packet pending, and every host retry raises a
+// NAK interrupt (DOEPINT_NAK) that steals ~30% of the CPU and starves both
+// cdcTask and ioEventTask (issue #14).
+namespace {
+constexpr uint32_t CDC_RX_RING_SIZE = 16;
+}
+
+UsbCdcRxBuffer_t cdcRxRing[CDC_RX_RING_SIZE];
+volatile uint32_t cdcRxHead = 0;    // ISR-owned
+volatile uint32_t cdcRxTail = 0;    // cdcTask-owned
+
+// Count of USB packets dropped because the receive ring was full.
+// Incremented in the USB interrupt, where logging is illegal.  The CDC task
+// reports these from task context.
+volatile uint32_t cdcDropped = 0;
+
+extern "C" uint8_t* cdc_get_rx_buffer(void)
+{
+    return cdcRxRing[cdcRxHead % CDC_RX_RING_SIZE].buffer;
+}
+
 extern "C" void cdc_receive(const uint8_t* buf, uint32_t len)
 {
     using namespace mobilinkd::tnc;
 
-    // This is running in an interrupt handler.
+    // This is running in an interrupt handler.  No logging of any kind here.
 
-    UsbCdcRxBuffer_t* usbCdcRxBuffer = (UsbCdcRxBuffer_t*)(buf);
-    usbCdcRxBuffer->size = len;
+    UsbCdcRxBuffer_t* slot = (UsbCdcRxBuffer_t*) const_cast<uint8_t*>(buf);
+    slot->size = len;
 
-    if (getUsbPort()->queue() != 0)
+    bool queued = false;
+    if ((cdcRxHead - cdcRxTail) < (CDC_RX_RING_SIZE - 1) and
+        getUsbPort()->queue() != 0 and
+        osMessagePut(getUsbPort()->queue(), (uint32_t) buf, 0) == osOK)
     {
-        // This should always succeed.
-        if (osMessagePut(getUsbPort()->queue(), (uint32_t) buf, 0) == osOK)
-        {
-            return;
-        }
+        ++cdcRxHead;
+        queued = true;
     }
-    ERROR("USB packet dropped");
-    USBD_CDC_ReceivePacket(&hUsbDeviceFS); // re-enable receive.
+
+    if (not queued) {
+        ++cdcDropped;
+    }
+
+    // Always re-arm from the ISR.  On a drop, re-arm the same slot so the host
+    // is still ACKed instead of retrying against a disabled endpoint.
+    USBD_CDC_SetRxBuffer(&hUsbDeviceFS, cdc_get_rx_buffer());
+    USBD_CDC_ReceivePacket(&hUsbDeviceFS);
 }
 
 extern "C" void startCDCTask(void const* arg)
@@ -117,15 +152,14 @@ void UsbPort::run()
             continue;
         }
 
-        auto usbCdcRxBuffer = (UsbCdcRxBuffer_t*) evt.value.p;
-
-        // Handle ping-pong buffers.
-        if (usbCdcRxBuffer == usbCdcRxBuffer_1) {
-            USBD_CDC_SetRxBuffer(&hUsbDeviceFS, usbCdcRxBuffer_2->buffer);
-        } else {
-            USBD_CDC_SetRxBuffer(&hUsbDeviceFS, usbCdcRxBuffer_1->buffer);
+        // Report drops from task context: the ISR may only count them.
+        if (cdcDropped) {
+            uint32_t dropped = cdcDropped;
+            cdcDropped = 0;
+            ERROR("USB packets dropped: %lu (CDC RX ring full)", dropped);
         }
-        USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+
+        auto usbCdcRxBuffer = (UsbCdcRxBuffer_t*) evt.value.p;
 
         INFO("USB p %lu", usbCdcRxBuffer->size);
 
@@ -134,20 +168,25 @@ void UsbPort::run()
                 add_char(usbCdcRxBuffer->buffer[i]);
             }
         }
+
+        ++cdcRxTail;
     }
 }
 
 uint32_t cdcTaskBuffer[ 128 ] __attribute__((section(".safedata")));
 osStaticThreadDef_t cdcTaskControlBlock;
 
-uint8_t cdcQueueBuffer[ 4 * sizeof( void* ) ];
+// Depth 16 so a back-to-back burst of KISS frames (one USB packet each) can
+// be queued while the CDC task parses.  The RX ring leaves one slot armed, so
+// at most 15 entries are queued.
+uint8_t cdcQueueBuffer[ 16 * sizeof( void* ) ];
 osStaticMessageQDef_t cdcQueueControlBlock;
 
 void UsbPort::init()
 {
     if (cdcTaskHandle_) return;
 
-    osMessageQStaticDef(cdcQueue, 4, void*, cdcQueueBuffer, &cdcQueueControlBlock);
+    osMessageQStaticDef(cdcQueue, 16, void*, cdcQueueBuffer, &cdcQueueControlBlock);
     queue_ = osMessageCreate(osMessageQ(cdcQueue), 0);
 
     osMutexDef(usbMutex);

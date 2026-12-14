@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 void cdc_receive(const uint8_t* buf, uint32_t len);
+uint8_t* cdc_get_rx_buffer(void);
 
 #ifdef __cplusplus
 }
