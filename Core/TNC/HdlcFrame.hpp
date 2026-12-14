@@ -12,6 +12,7 @@ extern CRC_HandleTypeDef hcrc;
 
 #include <Log.h>
 #include "SegmentedBuffer.hpp"
+#include "TxAck.hpp"
 
 #include <boost/intrusive/list.hpp>
 
@@ -54,6 +55,12 @@ private:
     bool complete_{false};
     uint8_t frame_type_{Type::DATA};
     uint8_t kiss_port_{0};      // KISS ingress port (command byte high nibble).
+    // KISS ACK mode.  Two opaque bytes, echoed in arrival order: BPQ sends low
+    // byte first and Dire Wolf reads high byte first, and both work only
+    // because the TNC never interprets them.  A single uint16_t would force an
+    // endianness choice, so keep the array.
+    uint8_t kiss_ack_[2]{0, 0};
+    bool kiss_ack_req_{false};  // frame arrived as 0x?C: acknowledge on release
     uint8_t ref_count_{1};
     osMessageQId tx_completion_queue_{0};
     TxResult tx_result_{TxResult::NONE};
@@ -113,6 +120,14 @@ public:
     uint8_t port() const {return kiss_port_;}
     void port(uint8_t p) {kiss_port_ = p & 0x0F;}
 
+    // KISS ACK mode.  i is the byte index (0 then 1), not an endianness
+    // choice: the two bytes are opaque and echoed exactly as received.
+    uint8_t kiss_ack(uint8_t i) const {return kiss_ack_[i & 1];}
+    void kiss_ack(uint8_t i, uint8_t v) {kiss_ack_[i & 1] = v;}
+
+    bool kiss_ack_req() const {return kiss_ack_req_;}
+    void kiss_ack_req(bool r) {kiss_ack_req_ = r;}
+
     osMessageQId tx_completion_queue() const { return tx_completion_queue_; }
     void tx_completion_queue(osMessageQId q) { tx_completion_queue_ = q; }
 
@@ -126,6 +141,9 @@ public:
         complete_ = false;
         frame_type_ = 0;    // RF_DATA.
         kiss_port_ = 0;
+        kiss_ack_[0] = 0;
+        kiss_ack_[1] = 0;
+        kiss_ack_req_ = false;
         ref_count_ = 1;
         tx_completion_queue_ = 0;
         tx_result_ = TxResult::NONE;
@@ -223,10 +241,30 @@ public:
         taskEXIT_CRITICAL_FROM_ISR(x);
     }
 
-    void release(frame_type* frame) {
+    /**
+     * Return a frame to the pool.
+     *
+     * When this drops the last reference, the frame's ACK state is captured
+     * into *ack_out before clear() wipes it.  ack_out is only written when an
+     * ACK is actually due: the frame asked for one (0x?C ingress) and its last
+     * transmit result was SENT.  A CSMA timeout, an aborted encode, a
+     * protocol-violation drop, or a frame released before any modulator saw it
+     * all leave tx_result != SENT, so they post nothing -- with no code at the
+     * call site and no edit needed when a new release path appears.
+     *
+     * A digipeater reference delays the capture to the final release, so the
+     * ACK still fires exactly once.
+     */
+    void release(frame_type* frame, TxAck* ack_out = nullptr) {
         auto x = taskENTER_CRITICAL_FROM_ISR();
         if (--frame->ref_count_ == 0)
         {
+            if (ack_out and frame->kiss_ack_req()
+                and frame->tx_result() == TxResult::SENT)
+            {
+                *ack_out = TxAck{true, frame->kiss_ack(0), frame->kiss_ack(1),
+                    frame->port()};
+            }
             frame->clear();
             free_list_.push_back(*frame);
         }

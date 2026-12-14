@@ -54,6 +54,7 @@ target_sources(tnc PRIVATE
     ../../Core/TNC/Golay24.cpp
     ../../Core/TNC/HdlcDecoder.cpp
     ../../Core/TNC/HdlcFrame.cpp
+    ../../Core/TNC/TxAck.cpp
     ../../Core/TNC/IOEventTask.cpp
     ../../Core/TNC/Kiss.cpp
     ../../Core/TNC/KissHardware.cpp

@@ -17,7 +17,13 @@ IoFramePool& ioFramePool() {
 
 void release(IoFrame* frame)
 {
-    ioFramePool().release(frame);
+    // The single choke point for frame lifetime.  Capturing the ACK here rather
+    // than in each encoder means no transmit path can forget to post one, and
+    // every failure path (CSMA timeout, aborted encode, drop) is excluded by
+    // the tx_result guard inside the pool instead of by per-site code.
+    TxAck ack;
+    ioFramePool().release(frame, &ack);
+    if (ack.req) post_tx_ack(ack);
 }
 
 void add_ref(IoFrame* frame)

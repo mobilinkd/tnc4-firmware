@@ -238,6 +238,13 @@ void startIOEventTask(void const*)
             }
         }
 
+        // A lost CMD_TX_ACK token (the IO queue is 16 deep and shared with
+        // every other command) must not strand a pending acknowledgement, so
+        // drain before the early-out below rather than only on the token.
+        if (hdlc::tx_acks_pending()) {
+            kiss::drain_tx_acks();
+        }
+
         if (evt.status != osEventMessage)
             continue;
 
@@ -249,6 +256,11 @@ void startIOEventTask(void const*)
             switch (cmd) {
             case CMD_RESTORE_SYSCLK:
                 updateSysClock();
+                break;
+            case CMD_TX_ACK:
+                // A frame was committed to the transmitter and its buffer is
+                // free again; tell the host.
+                kiss::drain_tx_acks();
                 break;
             case CMD_VREFINT_WATCHDOG:
                 if (arg < mobilinkd::tnc::VREFINT_MIN) {
@@ -601,7 +613,10 @@ void startIOEventTask(void const*)
         else
         {
             TNC_DEBUG("Serial frame");
-            if ((frame->type() & 0x0F) == IoFrame::DATA)
+            const uint8_t frame_type = frame->type();
+            // 0x0C is data that wants an acknowledgement: same path as plain
+            // data, with the ack bytes already stripped by the parser.
+            if (frame_type == IoFrame::DATA or frame_type == kiss::FRAME_DATA_ACK)
             {
                 kiss::getAFSKTestTone().stop();
                 if (osMessagePut(hdlcOutputQueueHandle,

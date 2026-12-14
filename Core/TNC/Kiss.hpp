@@ -20,7 +20,33 @@ const uint8_t FRAME_TX_TAIL = 0x04;
 const uint8_t FRAME_DUPLEX = 0x05;
 const uint8_t FRAME_HARDWARE = 0x06;
 const uint8_t FRAME_LOG = 0x07;
+const uint8_t FRAME_DATA_ACK = 0x0C;    ///< data to transmit, ACK required
 const uint8_t FRAME_RETURN = 0xFF;
+
+/**
+ * Append one payload byte from a host KISS frame.
+ *
+ * For an ACK-mode frame (command low nibble 0x0C) the first two payload bytes
+ * are the host's opaque ack bytes, not AX.25 data: add_fcs() hashes the whole
+ * payload, so leaving them in would corrupt the FCS.  They are stored on the
+ * frame and echoed back verbatim on release.
+ *
+ * ack_bytes is parser-local state, reset at each FEND.  Returns false only when
+ * the frame's buffer is exhausted; the caller drops the frame as it would for
+ * any other overrun.
+ *
+ * Shared by both parsers (USB and UART) so the two copies cannot drift.
+ */
+bool push_kiss_payload(hdlc::IoFrame* frame, uint8_t c, uint8_t& ack_bytes);
+
+/**
+ * Write out every queued transmit acknowledgement.
+ *
+ * Must run in the IO task: ioport->write() can block on USB or UART.  Writes
+ * outside the ring's critical section, so frame release elsewhere is never
+ * stalled by a slow host link.
+ */
+void drain_tx_acks();
 
 void handle_frame(uint8_t frame_type, hdlc::IoFrame* frame) __attribute__((optimize("-Os")));
 // void handle_frame(uint8_t frame_type, hdlc::IoFrame* frame);
