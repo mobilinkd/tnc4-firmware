@@ -72,7 +72,7 @@
 
  struct UsbCdcRxBuffer
  {
-     uint8_t buffer[APP_RX_DATA_SIZE];
+     uint8_t buffer[CDC_DATA_FS_OUT_PACKET_SIZE];
      uint32_t size;
  };
 
@@ -106,9 +106,6 @@
 extern USBD_CDC_ItfTypeDef USBD_Interface_fops_FS;
 
 /* USER CODE BEGIN EXPORTED_VARIABLES */
-// USB CDC receive ping pong buffer.
-extern UsbCdcRxBuffer_t* usbCdcRxBuffer_1;
-extern UsbCdcRxBuffer_t* usbCdcRxBuffer_2;
 
 /* USER CODE END EXPORTED_VARIABLES */
 

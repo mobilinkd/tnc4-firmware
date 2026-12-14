@@ -234,6 +234,15 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
 {
   USBD_SpeedTypeDef speed = USBD_SPEED_FULL;
 
+  /* HAL enables DOEPMSK_NAKM on every bus reset but never acts on the
+     NAK interrupt.  A host retrying an OUT transfer against a disabled
+     endpoint otherwise causes an interrupt storm (issue #14). */
+  {
+    USB_OTG_DeviceTypeDef* dev = (USB_OTG_DeviceTypeDef*)
+        ((uint32_t)hpcd->Instance + USB_OTG_DEVICE_BASE);
+    dev->DOEPMSK &= ~USB_OTG_DOEPMSK_NAKM;
+  }
+
   if ( hpcd->Init.speed != PCD_SPEED_FULL)
   {
     Error_Handler();

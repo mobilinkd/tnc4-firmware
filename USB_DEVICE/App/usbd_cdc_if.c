@@ -43,10 +43,6 @@ USBD_CDC_LineCodingTypeDef LineCoding = {
     0x08    // number of bits: 8
 };
 
-// USB CDC receive ping pong buffer.
-UsbCdcRxBuffer_t usbCdcRxBuffer[2];
-UsbCdcRxBuffer_t* usbCdcRxBuffer_1 = &usbCdcRxBuffer[0];
-UsbCdcRxBuffer_t* usbCdcRxBuffer_2 = &usbCdcRxBuffer[1];
 
 /* USER CODE END PV */
 
@@ -171,7 +167,7 @@ static int8_t CDC_Init_FS(void)
   /* Set Application Buffers */
   osMessagePut(ioEventQueueHandle, CMD_USB_HOST_ENUMERATED, 0);
   USBD_CDC_SetTxBuffer(&hUsbDeviceFS, UserTxBufferFS, 0);
-  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, usbCdcRxBuffer_1->buffer);
+  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, cdc_get_rx_buffer());
   return (USBD_OK);
   /* USER CODE END 3 */
 }
