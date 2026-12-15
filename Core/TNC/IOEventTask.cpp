@@ -246,6 +246,17 @@ void startIOEventTask(void const*)
         {
             uint16_t arg = cmd & 0xFFFF;
             cmd &= 0x07FF0000;
+            if (cmd >= CMD_TX_ACK && cmd <= CMD_TX_ACK_LAST)
+            {
+                // A frame was committed to the transmitter and its buffer is
+                // free again; tell the host.  The port nibble is in the
+                // command code; a0/a1 are the lower word.
+                const uint8_t port =
+                    static_cast<uint8_t>((cmd - CMD_TX_ACK) >> 16);
+                kiss::write_tx_ack(port, static_cast<uint8_t>(arg >> 8),
+                    static_cast<uint8_t>(arg & 0xFF));
+                continue;
+            }
             switch (cmd) {
             case CMD_RESTORE_SYSCLK:
                 updateSysClock();
@@ -601,7 +612,10 @@ void startIOEventTask(void const*)
         else
         {
             TNC_DEBUG("Serial frame");
-            if ((frame->type() & 0x0F) == IoFrame::DATA)
+            const uint8_t frame_type = frame->type();
+            // 0x0C is data that wants an acknowledgement: same path as plain
+            // data, with the ack bytes already stripped by the parser.
+            if (frame_type == IoFrame::DATA or frame_type == kiss::FRAME_DATA_ACK)
             {
                 kiss::getAFSKTestTone().stop();
                 if (osMessagePut(hdlcOutputQueueHandle,

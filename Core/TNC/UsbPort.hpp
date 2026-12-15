@@ -49,6 +49,7 @@ private:
     osThreadId cdcTaskHandle_{0};       // CDC read handler
     State state_{WAIT_FBEGIN};
     hdlc::IoFrame* frame_{nullptr};
+    uint8_t ack_bytes_{0};              // ACK bytes captured in this frame
 };
 
 UsbPort* getUsbPort();

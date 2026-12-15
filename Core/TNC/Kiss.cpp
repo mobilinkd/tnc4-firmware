@@ -5,10 +5,38 @@
 #include "Kiss.hpp"
 #include "KissHardware.hpp"
 #include "ModulatorTask.hpp"
+#include "PortInterface.hpp"
 
 // extern osMessageQId hdlcOutputQueueHandle;
 
 namespace mobilinkd { namespace tnc { namespace kiss {
+
+bool push_kiss_payload(hdlc::IoFrame* frame, uint8_t c, uint8_t& ack_bytes)
+{
+    if (frame->type() == FRAME_DATA_ACK and ack_bytes < 2)
+    {
+        frame->kiss_ack(ack_bytes, c);
+        frame->kiss_ack_req(true);
+        ++ack_bytes;
+        return true;
+    }
+    return frame->push_back(c);
+}
+
+void write_tx_ack(uint8_t port, uint8_t a0, uint8_t a1)
+{
+    // Echo the port nibble so an M17 0x1C (encapsulated) or 0x2C (voice)
+    // request comes back as 0x1C / 0x2C.  Never echo the received byte
+    // whole: it may carry bits that are not ours to return.
+    const uint8_t reply = FRAME_DATA_ACK | (port << 4);
+    const uint8_t payload[2] = {a0, a1};
+
+    const bool ok = ioport->write(payload, 2, reply, 100);
+    if (not ok)
+    {
+        WARN("Failed to write KISS ACK");
+    }
+}
 
 void handle_frame(uint8_t frame_type, hdlc::IoFrame* frame) {
 

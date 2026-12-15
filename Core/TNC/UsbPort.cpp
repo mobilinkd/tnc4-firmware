@@ -95,6 +95,7 @@ void UsbPort::add_char(uint8_t c)
         // (low nibble): the port must never share bits with RF_DATA.
         frame_->type(c);
         frame_->port(c >> 4);
+        ack_bytes_ = 0;
         state_ = WAIT_FEND;
         break;
     case WAIT_FEND:
@@ -103,16 +104,26 @@ void UsbPort::add_char(uint8_t c)
             state_ = WAIT_ESCAPED;
             break;
         case FEND:
-            osMessagePut(ioEventQueueHandle, reinterpret_cast<uint32_t>(frame_),
-                osWaitForever);
+            if (frame_->type() == kiss::FRAME_DATA_ACK and ack_bytes_ != 2) {
+                // Short ACK frame: the host promised two ack bytes and sent
+                // fewer.  Transmitting it would send a truncated payload and
+                // leave nothing to echo, so drop it.
+                WARN("KISS ACK frame with %u ack bytes", ack_bytes_);
+                hdlc::release(frame_);
+            } else if (osMessagePut(ioEventQueueHandle,
+                reinterpret_cast<uint32_t>(frame_), osWaitForever) != osOK) {
+                hdlc::release(frame_);
+            }
             frame_ = hdlc::acquire_wait();
+            ack_bytes_ = 0;
             state_ = WAIT_FBEGIN;
             break;
         default:
-            if (not frame_->push_back(c)) {
+            if (not kiss::push_kiss_payload(frame_, c, ack_bytes_)) {
                 hdlc::release(frame_);
                 state_ = WAIT_FBEGIN;  // Drop frame;
                 frame_ = hdlc::acquire_wait();
+                ack_bytes_ = 0;
             }
         }
         break;
@@ -120,23 +131,28 @@ void UsbPort::add_char(uint8_t c)
         state_ = WAIT_FEND;
         switch (c) {
         case TFESC:
-            if (not frame_->push_back(FESC)) {
+            // Ack bytes are opaque, so 0xDB and 0xC0 can legitimately appear
+            // in them and arrive escaped.  Route them through the same helper.
+            if (not kiss::push_kiss_payload(frame_, FESC, ack_bytes_)) {
                 hdlc::release(frame_);
                 state_ = WAIT_FBEGIN;  // Drop frame;
                 frame_ = hdlc::acquire_wait();
+                ack_bytes_ = 0;
             }
             break;
         case TFEND:
-            if (not frame_->push_back(FEND)) {
+            if (not kiss::push_kiss_payload(frame_, FEND, ack_bytes_)) {
                 hdlc::release(frame_);
                 state_ = WAIT_FBEGIN;  // Drop frame;
                 frame_ = hdlc::acquire_wait();
+                ack_bytes_ = 0;
             }
             break;
         default:
             hdlc::release(frame_);
             state_ = WAIT_FBEGIN;  // Drop frame;
             frame_ = hdlc::acquire_wait();
+            ack_bytes_ = 0;
         }
         break;
     }

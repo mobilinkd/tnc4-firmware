@@ -164,10 +164,17 @@ struct Encoder : public ::mobilinkd::Encoder
             return true;
         }
 
+        // A host-configured slot_time of 0 must not disable the timeout.  The
+        // counter used to advance by slot_time_, so with slot = 0 it never
+        // advanced: do_csma() spun in osDelay(0) forever, holding the frame and
+        // never returning to the encoder.  Count against a slot of at least one
+        // so the bound stays 1000 slots (10 s at slot 1, 12.45 s at slot 249)
+        // whatever the host configured.
+        const uint8_t slot = slot_time_ ? slot_time_ : 1;
         uint16_t counter = 0;
         while (counter < 1000) {
-            osDelay(slot_time_ * 10);    // We count on minimum delay = 1.
-            counter += slot_time_;
+            osDelay(slot * 10);    // Minimum delay is one slot.
+            counter += slot;
 
             if (rng_() < p_persist_) {
                 if (!dcd()) {
@@ -224,15 +231,24 @@ struct Encoder : public ::mobilinkd::Encoder
         }
 
         for (auto c : *frame) send(c);
+        send_tail();                                  // closing flag
+        // Order matters for ACK mode: release() is the choke point that posts
+        // a host acknowledgement, and the ACK promises the frame is committed
+        // to the transmitter.  Releasing before the closing flag was queued
+        // would let the ACK fire while the frame was still incomplete on air.
         notify_completion(frame, TxResult::SENT);
         release(frame);
-        send_tail();
     }
 
     void notify_completion(IoFrame* frame, TxResult result) {
+        // Record the result unconditionally.  hdlc::release() reads it to
+        // decide whether an ACK-mode frame was actually committed, and a frame
+        // with no completion queue attached (the ordinary case) would
+        // otherwise look like it was never transmitted.
+        frame->tx_result(result);
+
         auto q = frame->tx_completion_queue();
         if (q) {
-            frame->tx_result(result);
             osMessagePut(q, reinterpret_cast<uint32_t>(frame), 0);
         }
     }
