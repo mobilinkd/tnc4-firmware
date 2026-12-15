@@ -4,6 +4,9 @@
 # the firmware, so they can test header-only logic (packet framing, metadata
 # encoding) without an STM32 or a simulator.  Configured from the repository
 # root via -DTNC_BUILD_TESTS=ON; see the HostTests preset in CMakePresets.json.
+#
+# Host prerequisite: Boost headers (Boost.Intrusive) are required for
+# hdlc_frame_refcount_test and are checked at configure time.
 
 add_executable(m17_packet_framing_test m17_packet_framing_test.cpp)
 
@@ -22,6 +25,9 @@ target_include_directories(hdlc_frame_refcount_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/stubs
     ${CMAKE_CURRENT_SOURCE_DIR}/../Core/TNC
 )
+
+find_package(Boost REQUIRED)
+target_link_libraries(hdlc_frame_refcount_test PRIVATE Boost::boost)
 
 target_compile_features(hdlc_frame_refcount_test PRIVATE cxx_std_17)
 target_compile_options(hdlc_frame_refcount_test PRIVATE -Wall -Wextra)
