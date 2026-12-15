@@ -194,6 +194,7 @@ public:
     // first FCS byte leaves a half-written FCS: callers must discard
     // the frame, never retry it in place.
     bool add_fcs() {
+        if (data_.size() == 0) return false;  // Empty TX frame has no valid CRC.
         fcs_ = compute_crc(data_.begin());
         if (!data_.push_back(uint8_t(fcs_ & 0xFF))) return false;
         if (!data_.push_back(uint8_t((fcs_ >> 8) & 0xFF))) return false;

@@ -188,8 +188,11 @@ class Bench:
         print("\n1. single ACK-mode frame -> exactly one ACK")
         self.send_ack_frame(0x11, 0x22, ui_frame(b"ACK SINGLE"))
         ack = self.expect_ack()
-        if not self.check("ack received", ack is not None):
+        if ack is None:
+            self.check("ack received", False)
             return
+        self.check("ack received", True)
+        self.check("reply length is 3", len(ack) == 3, f"got {len(ack)}")
         self.check("command byte is 0x0C", ack[0] == FRAME_DATA_ACK,
                    f"got 0x{ack[0]:02X}")
         self.check("ack bytes echoed", ack[1:3] == bytes((0x11, 0x22)),
@@ -207,10 +210,11 @@ class Bench:
             ack = self.expect_ack(timeout=3.0)
             if ack is None:
                 break
-            got.append((ack[1], ack[2]))
+            got.append(tuple(ack) if len(ack) == 3 and ack[0] == FRAME_DATA_ACK else None)
+        expected = [(FRAME_DATA_ACK, a0, a1) for a0, a1 in sent]
         self.check(f"{len(sent)} ACKs received", len(got) == len(sent),
                    f"got {len(got)}")
-        self.check("in order, bytes intact", got == sent, f"got {got}")
+        self.check("in order, bytes intact", got == expected, f"got {got}")
         self.check("no extra ACK", self.expect_no_ack(0.5))
 
     def case_escaping(self):
@@ -218,9 +222,11 @@ class Bench:
         for a0, a1 in ((0xC0, 0xC0), (0xDB, 0xDB), (0xC0, 0xDB), (0xDB, 0xC0)):
             self.send_ack_frame(a0, a1, ui_frame(b"ACK ESC"))
             ack = self.expect_ack()
-            ok = ack is not None and ack[1:3] == bytes((a0, a1))
+            ok = (ack is not None and len(ack) == 3
+                  and ack[0] == FRAME_DATA_ACK
+                  and ack[1:3] == bytes((a0, a1)))
             self.check(f"{a0:02X} {a1:02X} echoed intact", ok,
-                       "no ack" if ack is None else ack[1:3].hex(" "))
+                       "no ack" if ack is None else ack.hex(" "))
 
     def case_plain_no_ack(self):
         print("\n4. plain 0x00 frame -> no ACK")
@@ -229,19 +235,21 @@ class Bench:
         self.check("no ACK for plain data", self.expect_no_ack(1.5))
 
     def case_short_ack_dropped(self):
-        print("\n5. 0x0C frame with fewer than two ack bytes -> dropped, no ACK")
+        print("\n5. malformed 0x?C prefix -> dropped, no ACK")
         self.reader.drain(0.05)
-        # Fewer than two payload bytes: malformed by the protocol, must be
-        # dropped.  Do not append an AX.25 payload here: the parser cannot tell
-        # a missing ack byte from a valid ack pair followed by payload.
         self.write_frame(bytes((FRAME_DATA_ACK, 0x01)))
         self.check("no ACK for one-byte payload", self.expect_no_ack(1.5))
         self.write_frame(bytes((FRAME_DATA_ACK,)))
         self.check("no ACK for empty payload", self.expect_no_ack(1.5))
+        # Two ack bytes and no data after them: the ACK prefix is complete but
+        # the AX.25 frame is empty.  It must be dropped before CRC/transmit.
+        self.write_frame(bytes((FRAME_DATA_ACK, 0x55, 0x66)))
+        self.check("no ACK for ack prefix with no data", self.expect_no_ack(1.5))
         # and the parser must still be healthy afterwards
         self.send_ack_frame(0x77, 0x88, ui_frame(b"AFTER SHORT"))
         ack = self.expect_ack()
-        self.check("parser recovers", ack is not None and ack[1:3] == b"\x77\x88")
+        self.check("parser recovers", ack is not None and len(ack) == 3
+                   and ack[0] == FRAME_DATA_ACK and ack[1:3] == b"\x77\x88")
 
     def case_port_nibble(self):
         print("\n6. port nibble is echoed (0x1C -> 0x1C)")
@@ -249,18 +257,24 @@ class Bench:
         # frame; what is under test is the echo, not the carrier.
         self.send_ack_frame(0x33, 0x44, ui_frame(b"PORT NIBBLE"), port=1)
         ack = self.expect_ack()
-        if not self.check("ack received", ack is not None):
+        if ack is None:
+            self.check("ack received", False)
             return
-        self.check("command byte is 0x1C", ack[0] == 0x1C, f"got 0x{ack[0]:02X}")
+        self.check("reply is exactly C0 1C 33 44 C0", len(ack) == 3
+                   and ack[0] == 0x1C and ack[1:3] == bytes((0x33, 0x44)),
+                   f"got {ack.hex(' ')}")
 
     def case_flood(self, count=100):
-        print(f"\n7. {count} ACK-mode frames -> {count} ACKs, no pool exhaustion")
+        print(f"\n7. {count} paced ACK-mode frames (one outstanding) -> {count} ACKs, no pool leak")
         started = time.monotonic()
         missing = 0
         for i in range(count):
-            self.send_ack_frame(i & 0xFF, (i >> 8) & 0xFF, ui_frame(b"FLOOD %d" % i))
+            a0, a1 = i & 0xFF, (i >> 8) & 0xFF
+            self.send_ack_frame(a0, a1, ui_frame(b"FLOOD %d" % i))
             ack = self.expect_ack(timeout=3.0)
-            if ack is None or ack[1] != (i & 0xFF):
+            if (ack is None or len(ack) != 3
+                    or ack[0] != FRAME_DATA_ACK
+                    or ack[1] != a0 or ack[2] != a1):
                 missing += 1
                 if missing > 3:
                     break
@@ -274,6 +288,7 @@ class Bench:
         self.send_ack_frame(0xFE, 0xED, ui_frame(b"AFTER FLOOD"))
         ack = self.expect_ack()
         self.check("still alive after flood", ack is not None
+                   and len(ack) == 3 and ack[0] == FRAME_DATA_ACK
                    and ack[1:3] == b"\xfe\xed")
 
 

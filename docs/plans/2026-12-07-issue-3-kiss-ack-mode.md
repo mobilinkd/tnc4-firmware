@@ -325,6 +325,13 @@ modulator queue, a frame dropped by an encoder reset
 
 ### 3.5 The ACK ring
 
+> **SUPERSEDED IN IMPLEMENTATION (rev 8, `eb6451e`).** The ring and wake token
+> below were not used. `post_tx_ack()` posts one IO event directly: bits 0..15
+> carry the two ack bytes and bits 16..26 carry command codes 36..51 for the
+> port nibble. `IOEventTask` decodes it and calls `kiss::write_tx_ack()`. The
+> `TxAck` ring files were removed. Failure policy is unchanged: queue full
+> drops and logs the ACK.
+
 The ring is a frame-lifetime concern, so it lives in the hdlc layer. KISS formatting
 stays in the kiss layer.
 
@@ -387,7 +394,7 @@ gets a `0x1C` reply.
 * `Core/TNC/IOEventTask.cpp:601-619`: `is_data` gate includes `FRAME_DATA_ACK`; no
   refcount or completion changes
 
-### T4 — `TxAck` ring + post from `release()`
+### T4 — `TxAck` ring + post from `release()` (superseded: direct IO event, see §3.5)
 * New `Core/TNC/TxAck.hpp` / `.cpp` (hdlc namespace), added to
   `cmake/tnc/CMakeLists.txt`
 * `Core/TNC/HdlcFrame.hpp`: `FramePool::release()` gains the `TxAck*` out-parameter and
@@ -397,7 +404,7 @@ gets a `0x1C` reply.
 * `Core/Inc/main.h`: `#define CMD_TX_ACK (36 << 16)`
 * Verify: frames released with `tx_result == NONE` never post; pool sizes unchanged
 
-### T5 — Emit the ACK
+### T5 — Emit the ACK (superseded: direct IO event, see §3.5)
 * `Core/TNC/Kiss.cpp`: `drain_tx_acks()` (pop + `ioport->write`)
 * `Core/TNC/IOEventTask.cpp`: `CMD_TX_ACK` case + top-of-loop drain
 * Verify: 3-byte reply on the wire after release, with the buffer already in the pool

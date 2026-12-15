@@ -143,8 +143,8 @@ class Bench:
             f = self.expect_reply(lambda x: len(x) >= 3 and (x[0] & 0x0F) == FRAME_DATA_ACK, 8.0)
             if f is None:
                 break
-            got.append((f[0], f[1], f[2]))
-        expected = [(0x0C, a0, a1) for a0, a1 in sent]
+            got.append(bytes(f))
+        expected = [bytes((0x0C, a0, a1)) for a0, a1 in sent]
         self.check(f"{label}: five back-to-back ACKs in order", got == expected, f"got {got}")
         extra, d = self.no_extra_ack()
         self.check(f"{label}: no extra ACK after burst", extra, d)

@@ -24,8 +24,8 @@ TNC  -> host  C0 <0x0C | port<<4> a0 a1   C0
   verbatim.
 * **The high nibble is the KISS port.** It is echoed in the reply as
   `0x0C | (port << 4)`. Any high nibble is accepted.
-* A `0x?C` frame with fewer than two payload bytes is malformed and is dropped
-  without an ACK.
+* A `0x?C` frame with fewer than two payload bytes, or no data after the two
+  ack bytes, is malformed and is dropped without an ACK.
 
 ## M17 frame types
 
@@ -60,14 +60,15 @@ A frame dropped before commit produces no ACK:
 * CSMA timeout (channel busy past the slot budget)
 * aborted or rejected transmit (including M17 protocol violations, invalid
   payload sizes, and unknown M17 ports)
-* malformed `0x?C` frames with fewer than two ack bytes
-* ACK ring overflow under extreme load (8 pending ACKs; overflow is logged and
-  dropped)
+* malformed `0x?C` frames with fewer than two ack bytes or no data after them
+* IO event queue full, or the host transport write fails, when the ACK is
+  posted (logged and dropped)
 
-Because an ACK can be absent, hosts must run a guard timer. BPQ arms a
-one-minute timer before handing over an ACK-mode frame and restores the normal
-link timer when the ACK arrives. A missing ACK is resolved by retry or timeout,
-not by waiting forever.
+ACK delivery is best-effort: a committed frame can still lose its ACK if the
+shared IO queue or the host transport fails. Because an ACK can be absent,
+hosts must run a guard timer. BPQ arms a one-minute timer before handing over
+an ACK-mode frame and restores the normal link timer when the ACK arrives. A
+missing ACK is resolved by retry or timeout, not by waiting forever.
 
 ## Supported modes
 
