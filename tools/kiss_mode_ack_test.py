@@ -31,16 +31,22 @@ class Reader:
         self.port = port
         self.buf = bytearray()
         self.esc = False
+        self.frames = []
 
     def frame(self, deadline):
-        while time.monotonic() < deadline:
+        while True:
+            if self.frames:
+                return self.frames.pop(0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            self.port.timeout = min(0.05, remaining)
             chunk = self.port.read(self.port.in_waiting or 1)
             for b in chunk:
                 if b == FEND:
                     if self.buf:
-                        out = bytes(self.buf)
+                        self.frames.append(bytes(self.buf))
                         self.buf.clear()
-                        return out
                     continue
                 if self.esc:
                     self.buf.append(FEND if b == TFEND else FESC)
@@ -49,7 +55,8 @@ class Reader:
                     self.esc = True
                 else:
                     self.buf.append(b)
-        return None
+            if self.frames:
+                return self.frames.pop(0)
 
     def drain(self, seconds=0.2):
         deadline = time.monotonic() + seconds

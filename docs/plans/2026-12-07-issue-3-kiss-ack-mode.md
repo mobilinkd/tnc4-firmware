@@ -535,7 +535,7 @@ no ACK; the pool returns to capacity in all three modes.
   * CSMA timeout (hold DCD with RF input, or `slot`/`persist` = 0) → **no ACK**, and
     the TNC recovers cleanly for the next frame
   * disconnect mid-TX → no hang, pool returns to capacity
-  * 500 ACK-mode frames → `ioFramePool` back to full, no leaks
+  * 100 ACK-mode frames → `ioFramePool` back to full, no leaks
 
 ### T11 — Hardware verification
 * TNC4 bench, AFSK1200 and FSK9600.

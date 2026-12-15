@@ -63,17 +63,23 @@ class KissReader:
         self.port = port
         self.buf = bytearray()
         self.escaped = False
+        self.frames = []
 
     def read_frame(self, deadline):
         """Return the next complete frame, or None at the deadline."""
-        while time.monotonic() < deadline:
+        while True:
+            if self.frames:
+                return self.frames.pop(0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            self.port.timeout = min(0.05, remaining)
             chunk = self.port.read(self.port.in_waiting or 1)
             for b in chunk:
                 if b == FEND:
                     if self.buf:
-                        out = bytes(self.buf)
+                        self.frames.append(bytes(self.buf))
                         self.buf.clear()
-                        return out
                     continue
                 if self.escaped:
                     self.buf.append(FEND if b == TFEND else FESC)
@@ -82,7 +88,8 @@ class KissReader:
                     self.escaped = True
                 else:
                     self.buf.append(b)
-        return None
+            if self.frames:
+                return self.frames.pop(0)
 
     def drain(self, seconds=0.2):
         """Discard anything already queued."""
@@ -246,7 +253,7 @@ class Bench:
             return
         self.check("command byte is 0x1C", ack[0] == 0x1C, f"got 0x{ack[0]:02X}")
 
-    def case_flood(self, count=500):
+    def case_flood(self, count=100):
         print(f"\n7. {count} ACK-mode frames -> {count} ACKs, no pool exhaustion")
         started = time.monotonic()
         missing = 0
@@ -276,7 +283,9 @@ def main():
     ap.add_argument("--port", default="/dev/ttyACM2")
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--skip-flood", action="store_true")
-    ap.add_argument("--flood-count", type=int, default=500)
+    # Keep the default under 30 s of keyed TX.  The frame pool is 48 deep, so
+    # 100 frames is enough to expose a per-frame leak without a long transmit.
+    ap.add_argument("--flood-count", type=int, default=100)
     ap.add_argument("--verbose", action="store_true",
                     help="print every frame seen while waiting for silence")
     args = ap.parse_args()
