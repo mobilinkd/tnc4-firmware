@@ -150,6 +150,7 @@ void test_frame_stays_alive_until_last_release()
     CHECK(frame->tx_result() == TxResult::SENT);
 
     TxAck last_ack = sentinel_ack();
+    last_ack.req = false;
     pool.release(frame, &last_ack);
 
     // Last reference: frame returns to the pool and ACK is captured.
