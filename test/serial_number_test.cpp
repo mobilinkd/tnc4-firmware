@@ -1,0 +1,55 @@
+// Host-side unit tests for the serial number string formatter (issue #7).
+
+#include "serial_number.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+            ++failures;                                                      \
+        }                                                                    \
+    } while (0)
+
+void test_programmed_serial()
+{
+    const uint8_t uid[6] = {0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6};
+    char out[24];
+
+    format_serial_number(out, sizeof(out), uid, 42);
+    CHECK(std::strcmp(out, "A1B2C3D4E5F6 (0042)") == 0);
+
+    format_serial_number(out, sizeof(out), uid, 123456);
+    CHECK(std::strcmp(out, "A1B2C3D4E5F6 (123456)") == 0);
+}
+
+void test_unprogrammed_otp_reports_none()
+{
+    const uint8_t uid[6] = {0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6};
+    char out[24];
+
+    format_serial_number(out, sizeof(out), uid, 0xFFFFFFFFu);
+    CHECK(std::strcmp(out, "A1B2C3D4E5F6 (NONE)") == 0);
+}
+
+} // namespace
+
+int main()
+{
+    test_programmed_serial();
+    test_unprogrammed_otp_reports_none();
+
+    if (failures != 0) {
+        std::printf("%d failure(s)\n", failures);
+        return EXIT_FAILURE;
+    }
+    std::printf("all serial number tests passed\n");
+    return EXIT_SUCCESS;
+}
