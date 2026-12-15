@@ -12,7 +12,6 @@ extern CRC_HandleTypeDef hcrc;
 
 #include <Log.h>
 #include "SegmentedBuffer.hpp"
-#include "TxAck.hpp"
 
 #include <boost/intrusive/list.hpp>
 
@@ -32,6 +31,22 @@ enum class TxResult : uint8_t
     SENT = 1,           // Frame transmitted successfully
     CSMA_TIMEOUT = 2,   // CSMA timed out, frame dropped
     ABORTED = 3,        // Transmission aborted (DAC underrun, etc.)
+};
+
+/**
+ * One pending host acknowledgement, captured when the last reference to an
+ * ACK-mode frame is released.
+ *
+ * a0/a1 are the two opaque bytes the host chose; they are echoed in arrival
+ * order and never interpreted.  port is the command-byte high nibble, echoed
+ * back so M17 frame-type selection survives the round trip.
+ */
+struct TxAck
+{
+    bool req{false};
+    uint8_t a0{0};
+    uint8_t a1{0};
+    uint8_t port{0};
 };
 
 template <typename POOL, POOL* allocator>

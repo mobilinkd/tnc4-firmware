@@ -23,29 +23,18 @@ bool push_kiss_payload(hdlc::IoFrame* frame, uint8_t c, uint8_t& ack_bytes)
     return frame->push_back(c);
 }
 
-void drain_tx_acks()
+void write_tx_ack(uint8_t port, uint8_t a0, uint8_t a1)
 {
-    // Pop everything before writing anything: ioport->write() can block on a
-    // slow USB or UART host, and holding the ring while it does would stall
-    // frame release in every other task.
-    constexpr size_t MAX_BATCH = 8;
-    hdlc::TxAck acks[MAX_BATCH];
-    size_t count = 0;
-    while (count != MAX_BATCH and hdlc::pop_tx_ack(acks[count])) ++count;
+    // Echo the port nibble so an M17 0x1C (encapsulated) or 0x2C (voice)
+    // request comes back as 0x1C / 0x2C.  Never echo the received byte
+    // whole: it may carry bits that are not ours to return.
+    const uint8_t reply = FRAME_DATA_ACK | (port << 4);
+    const uint8_t payload[2] = {a0, a1};
 
-    for (size_t i = 0; i != count; ++i)
+    const bool ok = ioport->write(payload, 2, reply, 100);
+    if (not ok)
     {
-        // Echo the port nibble so an M17 0x1C (encapsulated) or 0x2C (voice)
-        // request comes back as 0x1C / 0x2C.  Never echo the received byte
-        // whole: it may carry bits that are not ours to return.
-        const uint8_t reply = FRAME_DATA_ACK | (acks[i].port << 4);
-        const uint8_t payload[2] = {acks[i].a0, acks[i].a1};
-
-        const bool ok = ioport->write(payload, 2, reply, 100);
-        if (not ok)
-        {
-            WARN("Failed to write KISS ACK");
-        }
+        WARN("Failed to write KISS ACK");
     }
 }
 

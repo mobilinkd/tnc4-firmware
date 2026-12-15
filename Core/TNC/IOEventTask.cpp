@@ -238,13 +238,6 @@ void startIOEventTask(void const*)
             }
         }
 
-        // A lost CMD_TX_ACK token (the IO queue is 16 deep and shared with
-        // every other command) must not strand a pending acknowledgement, so
-        // drain before the early-out below rather than only on the token.
-        if (hdlc::tx_acks_pending()) {
-            kiss::drain_tx_acks();
-        }
-
         if (evt.status != osEventMessage)
             continue;
 
@@ -253,14 +246,20 @@ void startIOEventTask(void const*)
         {
             uint16_t arg = cmd & 0xFFFF;
             cmd &= 0x07FF0000;
+            if (cmd >= CMD_TX_ACK && cmd <= CMD_TX_ACK_LAST)
+            {
+                // A frame was committed to the transmitter and its buffer is
+                // free again; tell the host.  The port nibble is in the
+                // command code; a0/a1 are the lower word.
+                const uint8_t port =
+                    static_cast<uint8_t>((cmd - CMD_TX_ACK) >> 16);
+                kiss::write_tx_ack(port, static_cast<uint8_t>(arg >> 8),
+                    static_cast<uint8_t>(arg & 0xFF));
+                continue;
+            }
             switch (cmd) {
             case CMD_RESTORE_SYSCLK:
                 updateSysClock();
-                break;
-            case CMD_TX_ACK:
-                // A frame was committed to the transmitter and its buffer is
-                // free again; tell the host.
-                kiss::drain_tx_acks();
                 break;
             case CMD_VREFINT_WATCHDOG:
                 if (arg < mobilinkd::tnc::VREFINT_MIN) {

@@ -2,6 +2,7 @@
 // All rights reserved.
 
 #include "HdlcFrame.hpp"
+#include "IOEventTask.h"
 #include "Log.h"
 #include "main.h"
 #include "cmsis_os.h"
@@ -14,6 +15,28 @@ IoFramePool& ioFramePool() {
     static IoFramePool pool;
     return pool;
 }
+
+namespace {
+
+void post_tx_ack(const TxAck& ack)
+{
+    // IO event messages keep the command in bits 16..26 and the argument in
+    // bits 0..15.  The two opaque ack bytes fill the argument exactly; the
+    // port nibble rides in the command code (36..51).  Do not move the port
+    // above bit 16: bits 27+ collide with the cmd < FLASH_BASE pointer
+    // discriminator in IOEventTask.
+    const uint32_t event =
+        ((static_cast<uint32_t>(CMD_TX_ACK >> 16) + ack.port) << 16)
+        | (static_cast<uint32_t>(ack.a0) << 8)
+        | ack.a1;
+
+    if (osMessagePut(ioEventQueueHandle, event, 0) != osOK)
+    {
+        WARN("TX ACK queue full; dropping ACK");
+    }
+}
+
+} // namespace
 
 void release(IoFrame* frame)
 {

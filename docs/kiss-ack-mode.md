@@ -84,7 +84,8 @@ Winlink Express uses this with Packet TNC Model set to `ACKMODE`.
 * The acknowledgement is posted from the single frame-release path
   (`hdlc::release()`), only when the frame requested an ACK and its transmit
   result is `SENT`.
-* Pending ACKs pass through an 8-entry ring from the releasing task to the IO
-  task, which writes the reply to the host port.
+* The releasing task posts one IO event carrying the port nibble in the
+  command code (codes 36..51) and the two ack bytes in the lower word; the IO
+  task writes the reply to the host port.
 * HDLC frames are released after the closing flag is queued. M17 packet and
   voice paths release only after their last sub-frame is queued.

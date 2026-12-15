@@ -40,13 +40,11 @@ const uint8_t FRAME_RETURN = 0xFF;
 bool push_kiss_payload(hdlc::IoFrame* frame, uint8_t c, uint8_t& ack_bytes);
 
 /**
- * Write out every queued transmit acknowledgement.
+ * Write one transmit acknowledgement to the host.
  *
- * Must run in the IO task: ioport->write() can block on USB or UART.  Writes
- * outside the ring's critical section, so frame release elsewhere is never
- * stalled by a slow host link.
+ * Must run in the IO task: ioport->write() can block on USB or UART.
  */
-void drain_tx_acks();
+void write_tx_ack(uint8_t port, uint8_t a0, uint8_t a1);
 
 void handle_frame(uint8_t frame_type, hdlc::IoFrame* frame) __attribute__((optimize("-Os")));
 // void handle_frame(uint8_t frame_type, hdlc::IoFrame* frame);

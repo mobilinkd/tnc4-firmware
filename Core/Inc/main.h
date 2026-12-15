@@ -269,8 +269,10 @@ typedef enum {
 #define CMD_VREFINT_WATCHDOG (34 << 16)
 #define CMD_RESTORE_SYSCLK (35 << 16)
 
-// KISS ACK mode: drain pending host acknowledgements in the IO task.
+// KISS ACK mode: command codes 36..51 carry ports 0..15; the lower word
+// carries the two opaque ack bytes (a0 in the high byte, a1 in the low byte).
 #define CMD_TX_ACK (36 << 16)
+#define CMD_TX_ACK_LAST (51 << 16)
 
 
 extern int reset_requested;
