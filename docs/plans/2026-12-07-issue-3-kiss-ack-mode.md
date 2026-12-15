@@ -697,6 +697,11 @@ corrected inline to `c >> 4`. Fix the routing too: host ingress must not share b
 
 **R5. ACKs are not bound to the connection that sent the frame. VERIFIED structurally.**
 
+**RESOLVED — not a requirement (owner decision, 2026-12-15).** KISS is a single-host-port
+protocol. The firmware does not track connection or session identity and will not add
+one; the ACK goes to whichever host port is active when it is written, and
+disconnect/reconnect behavior is host-side. No code change.
+
 `ioport` is swapped by `openSerial()` / `openNull()` (`PortInterface.cpp:92-133`), frames
 carry no session identity, and the ACK resolves `ioport` at write time. A frame that
 finishes after a disconnect or port switch acks to the wrong link, or nowhere. A
@@ -740,8 +745,9 @@ returned. Suspending the task is not proof.
 
 ### 7.4 Decisions needed from Rob
 
-1. **Session binding (R5):** carry a connection generation through the ACK record, or
-   document a single-link assumption and accept misdirected ACKs after a port switch?
+1. **Session binding (R5): DECIDED — no session binding.** The firmware does not track
+   connection/session identity. ACKs go to the active host port; reconnect recovery is
+   host-side. No implementation change.
 2. **ACK capacity (R6):** reserve ring slots at admission (holding or rejecting frames
    when full), or ship lossy ACKs after commit and document it?
 3. **Drop policy (§6.1):** the reviewer says decide "no ACK on drop" now, delete the

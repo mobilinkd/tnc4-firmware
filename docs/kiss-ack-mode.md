@@ -85,6 +85,8 @@ Winlink Express uses this with Packet TNC Model set to `ACKMODE`.
 * The acknowledgement is posted from the single frame-release path
   (`hdlc::release()`), only when the frame requested an ACK and its transmit
   result is `SENT`.
+* There is one active host port; the TNC does not track connection or session
+  identity. The ACK is written to whichever host port is active when it is sent.
 * The releasing task posts one IO event carrying the port nibble in the
   command code (codes 36..51) and the two ack bytes in the lower word; the IO
   task writes the reply to the host port.
