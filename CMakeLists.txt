@@ -14,6 +14,8 @@ cmake_minimum_required(VERSION 3.22)
 #
 #   cmake --preset HostTests && cmake --build --preset HostTests
 #   ctest --preset HostTests
+#
+# Host tests require Boost headers (Boost.Intrusive).
 option(TNC_BUILD_TESTS "Build the host-side unit tests instead of the firmware" OFF)
 if(TNC_BUILD_TESTS)
     project(tnc4-firmware-tests LANGUAGES CXX)
