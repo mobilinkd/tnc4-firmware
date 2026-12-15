@@ -401,14 +401,23 @@ bool SerialPort::write(const uint8_t* data, uint32_t size, uint8_t type, uint32_
             memcpy(TxBuffer, tmpBuffer, TX_BUFFER_SIZE);
             txDoneFlag = false;
 
-            while (open_ and HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, TX_BUFFER_SIZE) == HAL_BUSY)
-            {
-                if (osKernelSysTick() - start > timeout) {
-                    osMutexRelease(mutex_);
-                    txDoneFlag = true;
-                    return false;
+            HAL_StatusTypeDef status = HAL_ERROR;
+            if (open_) {
+                status = HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, TX_BUFFER_SIZE);
+                while (open_ && status == HAL_BUSY) {
+                    if (osKernelSysTick() - start > timeout) {
+                        osMutexRelease(mutex_);
+                        txDoneFlag = true;
+                        return false;
+                    }
+                    osThreadYield();
+                    if (open_) status = HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, TX_BUFFER_SIZE);
                 }
-                osThreadYield();
+            }
+            if (status != HAL_OK) {
+                osMutexRelease(mutex_);
+                txDoneFlag = true;
+                return false;
             }
             pos = 0;
             memset(TxBuffer, 0, TX_BUFFER_SIZE);
@@ -426,14 +435,24 @@ bool SerialPort::write(const uint8_t* data, uint32_t size, uint8_t type, uint32_
     }
     memcpy(TxBuffer, tmpBuffer, pos);
     txDoneFlag = false;
-    while (open_ and HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, pos) == HAL_BUSY)
-    {
-        if (osKernelSysTick() - start > timeout) {
-            osMutexRelease(mutex_);
-            txDoneFlag = true;
-            return false;
+    HAL_StatusTypeDef status = HAL_ERROR;
+    if (open_) {
+        status = HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, pos);
+        while (open_ && status == HAL_BUSY)
+        {
+            if (osKernelSysTick() - start > timeout) {
+                osMutexRelease(mutex_);
+                txDoneFlag = true;
+                return false;
+            }
+            osThreadYield();
+            if (open_) status = HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, pos);
         }
-        osThreadYield();
+    }
+    if (status != HAL_OK) {
+        osMutexRelease(mutex_);
+        txDoneFlag = true;
+        return false;
     }
 
     osMutexRelease(mutex_);
@@ -459,35 +478,62 @@ bool SerialPort::write(const uint8_t* data, uint32_t size, uint32_t timeout)
     while (first != last) {
         TxBuffer[pos++] = *first++;
         if (pos == TX_BUFFER_SIZE) {
-            while (open_ and HAL_UART_Transmit(&huart_serial, TxBuffer, TX_BUFFER_SIZE, timeout) == HAL_BUSY)
-            {
-                if (osKernelSysTick() - start > timeout) {
-                    osMutexRelease(mutex_);
-                    return false;
+            HAL_StatusTypeDef status = HAL_ERROR;
+            if (open_) {
+                status = HAL_UART_Transmit(&huart_serial, TxBuffer, TX_BUFFER_SIZE, timeout);
+                while (open_ && status == HAL_BUSY)
+                {
+                    if (osKernelSysTick() - start > timeout) {
+                        osMutexRelease(mutex_);
+                        return false;
+                    }
+                    osThreadYield();
+                    if (open_) status = HAL_UART_Transmit(&huart_serial, TxBuffer, TX_BUFFER_SIZE, timeout);
                 }
-                osThreadYield();
+            }
+            if (status != HAL_OK) {
+                osMutexRelease(mutex_);
+                return false;
             }
             pos = 0;
             memset(TxBuffer, 0, TX_BUFFER_SIZE);
         }
     }
 
-    while (open_ and HAL_UART_Transmit(&huart_serial, TxBuffer, TX_BUFFER_SIZE, timeout) == HAL_BUSY)
-    {
-        if (osKernelSysTick() - start > timeout) {
-            osMutexRelease(mutex_);
-            return false;
+    HAL_StatusTypeDef status = HAL_ERROR;
+    if (open_) {
+        status = HAL_UART_Transmit(&huart_serial, TxBuffer, TX_BUFFER_SIZE, timeout);
+        while (open_ && status == HAL_BUSY)
+        {
+            if (osKernelSysTick() - start > timeout) {
+                osMutexRelease(mutex_);
+                return false;
+            }
+            osThreadYield();
+            if (open_) status = HAL_UART_Transmit(&huart_serial, TxBuffer, TX_BUFFER_SIZE, timeout);
         }
-        osThreadYield();
+    }
+    if (status != HAL_OK) {
+        osMutexRelease(mutex_);
+        return false;
     }
 
-    while (open_ and HAL_UART_Transmit(&huart_serial, (uint8_t*)"\r\n", 2, timeout) == HAL_BUSY)
-    {
-        if (osKernelSysTick() - start > timeout) {
-            osMutexRelease(mutex_);
-            return false;
+    status = HAL_ERROR;
+    if (open_) {
+        status = HAL_UART_Transmit(&huart_serial, (uint8_t*)"\r\n", 2, timeout);
+        while (open_ && status == HAL_BUSY)
+        {
+            if (osKernelSysTick() - start > timeout) {
+                osMutexRelease(mutex_);
+                return false;
+            }
+            osThreadYield();
+            if (open_) status = HAL_UART_Transmit(&huart_serial, (uint8_t*)"\r\n", 2, timeout);
         }
-        osThreadYield();
+    }
+    if (status != HAL_OK) {
+        osMutexRelease(mutex_);
+        return false;
     }
 
     osMutexRelease(mutex_);
@@ -563,14 +609,28 @@ bool SerialPort::write(hdlc::IoFrame* frame, uint32_t timeout)
             }
             memcpy(TxBuffer, tmpBuffer, TX_BUFFER_SIZE);
             txDoneFlag = false;
-            while (open_ and HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, TX_BUFFER_SIZE) == HAL_BUSY)
-            {
-                // This should not happen.  HAL_BUSY should not occur when txDoneFlag set.
-                if (osKernelSysTick() - start > timeout) {
-                    return abort_tx(frame); // Abort DMA xfer on timeout.
-                } else {
-                    osThreadYield();
+            HAL_StatusTypeDef status = HAL_ERROR;
+            if (open_) {
+                status = HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, TX_BUFFER_SIZE);
+                while (open_ && status == HAL_BUSY)
+                {
+                    // This should not happen.  HAL_BUSY should not occur when txDoneFlag set.
+                    if (osKernelSysTick() - start > timeout) {
+                        return abort_tx(frame); // Abort DMA xfer on timeout.
+                    } else {
+                        osThreadYield();
+                        if (open_) status = HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, TX_BUFFER_SIZE);
+                    }
                 }
+            }
+            if (status != HAL_OK) {
+                txDoneFlag = true;
+                osMutexRelease(mutex_);
+                hdlc::release(frame);
+#ifndef NUCLEOTNC
+                WARN("SerialPort::write failed -- DMA error.");
+#endif
+                return false;
             }
             pos = 0;
         }
@@ -590,13 +650,27 @@ bool SerialPort::write(hdlc::IoFrame* frame, uint32_t timeout)
 
     memcpy(TxBuffer, tmpBuffer, TX_BUFFER_SIZE);
     txDoneFlag = false;
-    while (open_ and HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, pos) == HAL_BUSY) {
-        // This should not happen.  HAL_BUSY should not occur when txDoneFlag set.
-        if (osKernelSysTick() - start > timeout) {
-            return abort_tx(frame); // Abort DMA xfer on timeout.
-        } else {
-            osThreadYield();
+    HAL_StatusTypeDef status = HAL_ERROR;
+    if (open_) {
+        status = HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, pos);
+        while (open_ && status == HAL_BUSY) {
+            // This should not happen.  HAL_BUSY should not occur when txDoneFlag set.
+            if (osKernelSysTick() - start > timeout) {
+                return abort_tx(frame); // Abort DMA xfer on timeout.
+            } else {
+                osThreadYield();
+                if (open_) status = HAL_UART_Transmit_DMA(&huart_serial, TxBuffer, pos);
+            }
         }
+    }
+    if (status != HAL_OK) {
+        txDoneFlag = true;
+        osMutexRelease(mutex_);
+        hdlc::release(frame);
+#ifndef NUCLEOTNC
+        WARN("SerialPort::write failed -- DMA error.");
+#endif
+        return false;
     }
 
     osMutexRelease(mutex_);
