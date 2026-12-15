@@ -417,7 +417,10 @@ bool SerialPort::write(const uint8_t* data, uint32_t size, uint8_t type, uint32_
 
     // Buffer has room for at least one more byte.
     tmpBuffer[pos++] = 0xC0;
-    while (!txDoneFlag && osKernelSysTick() - start < timeout) osThreadYield();
+    while (!txDoneFlag && osKernelSysTick() - start < timeout) {
+        if (!open_) break;
+        osThreadYield();
+    }
     if (!txDoneFlag) {
         txDoneFlag = true;
         osMutexRelease(mutex_);
