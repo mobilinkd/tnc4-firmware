@@ -7,6 +7,9 @@ namespace mobilinkd { namespace tnc {
 
 void M17Modulator::init(const kiss::Hardware& hw)
 {
+    [[maybe_unused]] ClockGuard tim7_guard(GatedClock::Tim7);
+    [[maybe_unused]] ClockGuard dac_guard(GatedClock::Dac1);
+
     for (auto& x : buffer_) x = 2048;
 
     UNUSED(hw);

@@ -45,3 +45,25 @@ target_compile_features(serial_number_test PRIVATE cxx_std_17)
 target_compile_options(serial_number_test PRIVATE -Wall -Wextra)
 
 add_test(NAME serial_number COMMAND serial_number_test)
+
+add_executable(clock_gate_test clock_gate_test.cpp)
+
+target_include_directories(clock_gate_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Core/TNC
+)
+
+target_compile_features(clock_gate_test PRIVATE cxx_std_17)
+target_compile_options(clock_gate_test PRIVATE -Wall -Wextra)
+
+add_test(NAME clock_gate COMMAND clock_gate_test)
+
+add_executable(audio_request_state_test audio_request_state_test.cpp)
+
+target_include_directories(audio_request_state_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Core/TNC
+)
+
+target_compile_features(audio_request_state_test PRIVATE cxx_std_17)
+target_compile_options(audio_request_state_test PRIVATE -Wall -Wextra)
+
+add_test(NAME audio_request_state COMMAND audio_request_state_test)

@@ -76,6 +76,9 @@ struct M17Modulator : Modulator
 
     void deinit() override
     {
+        ClockGuard tim7_guard(GatedClock::Tim7);
+        ClockGuard dac_guard(GatedClock::Dac1);
+
         state = State::STOPPED;
         HAL_DAC_Stop(&hdac1, DAC_CHANNEL_1);
         HAL_TIM_Base_Stop(&htim7);
@@ -263,6 +266,7 @@ private:
      */
     void start_conversion()
     {
+        acquire_conversion_clocks();
         DAC_ChannelConfTypeDef sConfig;
 
         sConfig.DAC_SampleAndHold = DAC_SAMPLEANDHOLD_DISABLE;

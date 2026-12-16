@@ -234,6 +234,7 @@ private:
     */
    void start_conversion()
    {
+       acquire_conversion_clocks();
        DAC_ChannelConfTypeDef sConfig;
 
        sConfig.DAC_SampleAndHold = DAC_SAMPLEANDHOLD_DISABLE;

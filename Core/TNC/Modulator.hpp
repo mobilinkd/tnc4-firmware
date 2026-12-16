@@ -8,6 +8,7 @@
 
 #include "stm32l4xx_hal.h"
 #include "cmsis_os.h"
+#include "ClockGate.hpp"
 
 #include <cstdint>
 
@@ -101,6 +102,24 @@ struct Modulator
 
 protected:
 
+    bool conversion_active_{false};
+
+    void acquire_conversion_clocks()
+    {
+        if (conversion_active_) return;
+        clock_acquire(GatedClock::Tim7);
+        clock_acquire(GatedClock::Dac1);
+        conversion_active_ = true;
+    }
+
+    void release_conversion_clocks()
+    {
+        if (!conversion_active_) return;
+        conversion_active_ = false;
+        clock_release(GatedClock::Dac1);
+        clock_release(GatedClock::Tim7);
+    }
+
     /**
      * Stop the DMA conversion and the timer.  Configure DAC for no
      * trigger and set the DAC level to exactly mid-level.
@@ -111,6 +130,9 @@ protected:
      */
     void stop_conversion()
     {
+        ClockGuard tim7_guard(GatedClock::Tim7);
+        ClockGuard dac_guard(GatedClock::Dac1);
+
         HAL_DAC_Stop_DMA(&hdac1, DAC_CHANNEL_1);
         HAL_TIM_Base_Stop(&htim7);
 
@@ -134,6 +156,7 @@ protected:
         {
             CxxErrorHandler();
         }
+        release_conversion_clocks();
     }
 
 };

@@ -8,6 +8,7 @@
 #include "AudioInput.hpp"
 #include "bm78.h"
 #include "KissHardware.h"
+#include "ClockGate.hpp"
 #include "LEDIndicator.h"
 #include "Log.h"
 #include "main.h"
@@ -1299,13 +1300,10 @@ void enable_interrupts()
 void configure_power_on_connect()
 {
     enable_adc_clk();
-    __HAL_RCC_TIM6_CLK_ENABLE();
-    __HAL_RCC_TIM7_CLK_ENABLE();
+    configure_runtime_clocks_on_connect();
     __HAL_RCC_CRC_CLK_ENABLE();
     __HAL_RCC_I2C1_CLK_ENABLE();
     __HAL_RCC_RNG_CLK_ENABLE();
-    __HAL_RCC_OPAMP_CLK_ENABLE();
-    __HAL_RCC_DAC1_CLK_ENABLE();
     HAL_RTCEx_SetLowPowerCalib(&hrtc, RTC_LPCAL_RESET);
 }
 
@@ -1319,13 +1317,10 @@ void configure_power_on_connect()
 void configure_power_on_disconnect()
 {
     disable_adc_clk();
-    __HAL_RCC_TIM6_CLK_DISABLE();
-    __HAL_RCC_TIM7_CLK_DISABLE();
+    configure_runtime_clocks_on_disconnect();
     __HAL_RCC_CRC_CLK_DISABLE();
     __HAL_RCC_I2C1_CLK_DISABLE();
     __HAL_RCC_RNG_CLK_DISABLE();
-    __HAL_RCC_OPAMP_CLK_DISABLE();
-    __HAL_RCC_DAC1_CLK_DISABLE();
     HAL_RTCEx_SetLowPowerCalib(&hrtc, RTC_LPCAL_SET);
 }
 

@@ -2,6 +2,7 @@
 // All rights reserved.
 
 #include "AudioLevel.hpp"
+#include "ClockGate.hpp"
 #include "AudioInput.hpp"
 #include "KissHardware.hpp"
 #include "ModulatorTask.hpp"
@@ -152,6 +153,11 @@ void autoAudioInputLevel()
  */
 void setAudioInputLevels()
 {
+    // Also called directly from initialize_audio() before the scheduler starts
+    // the audio task, so this function owns its analog clocks independently.
+    ClockGuard opamp_guard(GatedClock::Opamp);
+    ClockGuard dac_guard(GatedClock::Dac1);
+
     // setAudioPins();
     INFO("Setting input gain: %d", kiss::settings().input_gain);
     set_input_gain(kiss::settings().input_gain);

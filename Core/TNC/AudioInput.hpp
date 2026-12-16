@@ -99,6 +99,8 @@ void set_adc_block_size(uint32_t block_size);
 /// Vpp, Vavg, Vmin, Vmax
 typedef std::tuple<uint16_t, uint16_t, uint16_t, uint16_t> levels_type;
 levels_type readLevels(uint32_t channel);
+void request_settings_update();
+void request_stream_amplified_input_level();
 float readTwist();
 
 void demodulatorTask();
