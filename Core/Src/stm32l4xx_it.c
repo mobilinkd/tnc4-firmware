@@ -29,6 +29,9 @@
 #include "power.h"
 #include "usb_device.h"
 
+extern void tnc_enable_usart3_clock_raw(void);
+extern void tnc_disable_usart3_clock_raw(void);
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -501,10 +504,10 @@ void EXTI1_IRQHandler(void)
     if (__HAL_GPIO_EXTI_GET_IT(GPIO_PIN_1) != 0x00u) {
         if (BT_STATE2_GPIO_Port->IDR & BT_STATE2_Pin) {
             osMessagePut(ioEventQueueHandle, CMD_BT_DISCONNECT, 0);
-            __HAL_RCC_USART3_CLK_DISABLE();
+            tnc_disable_usart3_clock_raw();
         } else {
             // Ensure the USART is immediately available on connect.
-            __HAL_RCC_USART3_CLK_ENABLE();
+            tnc_enable_usart3_clock_raw();
             osMessagePut(ioEventQueueHandle, CMD_BT_CONNECT, 0);
         }
     }

@@ -43,6 +43,7 @@ target_sources(tnc PRIVATE
     ../../Core/TNC/AudioLevel.cpp
     ../../Core/TNC/bm78.cpp
     ../../Core/TNC/bm78_eeprom.cpp
+    ../../Core/TNC/ClockGate.cpp
     ../../Core/TNC/DCD.cpp
     ../../Core/TNC/Demodulator.cpp
     ../../Core/TNC/Digipeater.cpp

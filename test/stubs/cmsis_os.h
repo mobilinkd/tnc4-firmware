@@ -10,3 +10,4 @@ typedef void* osMessageQId;
 #define taskEXIT_CRITICAL_FROM_ISR(x) ((void)(x))
 
 static inline osStatus osThreadYield(void) { return 0; }
+static inline osStatus osMessagePut(osMessageQId, uintptr_t, uint32_t) { return 0; }

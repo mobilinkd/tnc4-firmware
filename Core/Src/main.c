@@ -157,6 +157,12 @@ uint32_t mobilinkd_serial_number;
 
 extern TIM_HandleTypeDef htim15;
 
+// 32-bit DAC symbol queue for generation-tagged symbols.  The CubeMX-generated
+// dacOutputQueue remains untouched; the handle is replaced in RTOS_QUEUES.
+uint8_t dacOutputQueue32Buffer[ 128 * sizeof( uint32_t ) ];
+osStaticMessageQDef_t dacOutputQueue32ControlBlock;
+osMessageQStaticDef(dacOutputQueue32, 128, uint32_t, dacOutputQueue32Buffer, &dacOutputQueue32ControlBlock);
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -658,6 +664,7 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
+  dacOutputQueueHandle = osMessageCreate(osMessageQ(dacOutputQueue32), NULL);
 
 #pragma GCC diagnostic pop
 

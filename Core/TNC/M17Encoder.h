@@ -20,6 +20,9 @@
 namespace mobilinkd
 {
 
+// Drain all queued M17 air frames (used by the global TX abort path).
+void drain_m17_encoder_input_queue();
+
 /**
  * M17 audio stream encoder.  This is the data link layer for M17
  * audio streams.  This is responsible for sending the preamble, sync
@@ -85,15 +88,7 @@ private:
     static void encoderTask(void const*);
 
     void notify_completion(tnc::hdlc::IoFrame* frame, tnc::hdlc::TxResult result) {
-        // Record the result unconditionally: hdlc::release() reads tx_result
-        // to decide whether the frame was committed, and most frames have no
-        // completion queue attached.
-        frame->tx_result(result);
-
-        auto q = frame->tx_completion_queue();
-        if (q) {
-            osMessagePut(q, reinterpret_cast<uint32_t>(frame), 0);
-        }
+        tnc::hdlc::finish_tx(frame, result);
     }
 
     void process_packet(tnc::hdlc::IoFrame*, FrameType type);
@@ -105,6 +100,7 @@ private:
     bool send_full_packet(tnc::hdlc::IoFrame*);
     bool send_packet_frame(const std::array<uint8_t, m17::PACKET_CHUNK_SIZE + 1>&);
     bool send_stream(tnc::hdlc::IoFrame*, FrameType type);
+    bool queue_air_frame(tnc::hdlc::IoFrame*, const char* what);
 
     void create_link_setup(tnc::hdlc::IoFrame*, FrameType type);
     lich_segment_t make_lich_segment(std::array<uint8_t, 6> segment);
@@ -211,6 +207,7 @@ private:
     CRC16<0x5935, 0xFFFF> crc;
 
     bool back2back = false;
+    uint32_t frame_generation_{0};
 };
 
 } // mobilinkd

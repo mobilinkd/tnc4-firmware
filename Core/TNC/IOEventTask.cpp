@@ -302,6 +302,7 @@ void startIOEventTask(void const*)
                     configure_power_on_connect();
                     getModulator().init(hardware);    // Need to re-init modulator after reconfig.
                     if (!power_button_down) indicate_connected_via_usb();
+                    audio::note_stream_stop();
                     osMessagePut(audioInputQueueHandle,
                         audio::DEMODULATOR, osWaitForever);
                 }
@@ -370,9 +371,12 @@ void startIOEventTask(void const*)
                 INFO("CDC Disconnect");
                 if (connectionState == ConnectionState::USB_CONNECTED) {
                     connectionState = ConnectionState::DISCONNECTED;
-                    osMessagePut(audioInputQueueHandle, audio::IDLE, osWaitForever);
-                    kiss::getAFSKTestTone().stop();
+                    // Drop PTT and TX immediately, before any potentially
+                    // blocking audio-queue post.
                     getModulator().abort();
+                    kiss::getAFSKTestTone().stop();
+                    audio::note_stream_stop();
+                    osMessagePut(audioInputQueueHandle, audio::IDLE, osWaitForever);
                     closeCDC();
                     INFO("CDC Closed");
 
@@ -451,6 +455,7 @@ void startIOEventTask(void const*)
                     INFO("BT Opened");
                     if (!power_button_down) indicate_connected_via_ble();
                     getModulator().init(hardware);    // Need to re-init modulator after reconfig.
+                    audio::note_stream_stop();
                     osMessagePut(audioInputQueueHandle,
                         audio::DEMODULATOR, osWaitForever);
                     osThreadYield();
@@ -458,15 +463,16 @@ void startIOEventTask(void const*)
                 break;
             case CMD_BT_DISCONNECT:
                 INFO("BT Disconnect");
+                getModulator().abort();
+                kiss::getAFSKTestTone().stop();
                 closeSerial();
                 connectionState = ConnectionState::DISCONNECTED;
                 if (POWER_STATE_VBUS_HOST == powerState) {
                     HAL_PCD_Start(&HPCD);
                 }
+                audio::note_stream_stop();
                 osMessagePut(audioInputQueueHandle, audio::IDLE,
                     osWaitForever);
-                kiss::getAFSKTestTone().stop();
-                getModulator().abort();
                 INFO("BT Closed");
                 updateSysClock();
                 configure_power_on_disconnect();
@@ -477,6 +483,9 @@ void startIOEventTask(void const*)
                 break;
             case CMD_SET_PTT_MULTIPLEX:
                 getModulator().set_ptt(&multiplexPtt);
+                break;
+            case CMD_TX_ABORT:
+                mobilinkd::tnc::drain_tx_queues();
                 break;
             case CMD_SHUTDOWN:
                 INFO("STOP mode");
@@ -618,6 +627,7 @@ void startIOEventTask(void const*)
             if (frame_type == IoFrame::DATA or frame_type == kiss::FRAME_DATA_ACK)
             {
                 kiss::getAFSKTestTone().stop();
+                frame->tx_generation(tx_abort_generation());
                 if (osMessagePut(hdlcOutputQueueHandle,
                     reinterpret_cast<uint32_t>(frame),
                     osWaitForever) != osOK)

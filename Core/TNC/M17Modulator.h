@@ -76,6 +76,9 @@ struct M17Modulator : Modulator
 
     void deinit() override
     {
+        ClockGuard tim7_guard(GatedClock::Tim7);
+        ClockGuard dac_guard(GatedClock::Dac1);
+
         state = State::STOPPED;
         HAL_DAC_Stop(&hdac1, DAC_CHANNEL_1);
         HAL_TIM_Base_Stop(&htim7);
@@ -102,37 +105,66 @@ struct M17Modulator : Modulator
 
     PTT* get_ptt() const { return ptt_; }
 
-    void send(uint8_t bits) override
+    void send_impl(uint8_t bits) override
     {
         uint16_t txdelay = 0;
 
-        switch (state)
+        if (frame_aborted()) return;
+
+        if (state == State::STOPPING || state == State::STOPPED)
         {
-        case State::STOPPING:
-        case State::STOPPED:
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
             HAL_RCCEx_DisableLSCO();
 #endif
             delay_count = 0;
             txdelay = kiss::settings().txdelay * 12 - 5;
-            fill_empty(buffer_.data());
-            fill_empty(buffer_.data() + TRANSFER_LEN);
-            state = State::STARTING;
-            [[fallthrough]];
-        case State::STARTING:
+            auto x = taskENTER_CRITICAL_FROM_ISR();
+            if (!frame_aborted()) {
+                fill_empty(buffer_.data());
+                fill_empty(buffer_.data() + TRANSFER_LEN);
+                state = State::STARTING;
+            }
+            taskEXIT_CRITICAL_FROM_ISR(x);
+            if (state != State::STARTING) return;
+        }
+
+        if (state == State::STARTING)
+        {
+            audio::note_stream_stop();
             osMessagePut(audioInputQueueHandle, tnc::audio::IDLE,
               osWaitForever);
-            start_conversion();
-            ptt_->on();
-            while (delay_count < txdelay) osThreadYield();
+            if (frame_aborted()) return;
+            {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) {
+                    start_conversion();
+                    ptt_->on();
+                }
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
+            if (frame_aborted()) return;
+            while (delay_count < txdelay) {
+                if (frame_aborted()) return;
+                osThreadYield();
+            }
             stop_count = FLUSH_LEN;
-            osMessagePut(dacOutputQueueHandle_, bits, osWaitForever);
-            state = State::RUNNING;
-            break;
-        case State::RUNNING:
-            osMessagePut(dacOutputQueueHandle_, bits, osWaitForever);
-            break;
+            if (put_dac_value(bits)) {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) state = State::RUNNING;
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
+            return;
         }
+
+        if (state == State::RUNNING)
+        {
+            put_dac_value(bits);
+        }
+    }
+
+    void tone_impl(uint16_t) override
+    {
+        send_tone = true;
     }
 
     constexpr std::array<float, 48> make_1000hz_tone()
@@ -142,11 +174,6 @@ struct M17Modulator : Modulator
             result[i] = std::sin(M_PI * i * 2.0 / result.size()) * 3;
         }
         return result;
-    }
-
-    void tone(uint16_t) override
-    {
-        send_tone = true;
     }
 
     // DAC DMA interrupt functions.
@@ -193,8 +220,7 @@ struct M17Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
                 HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
-            osMessagePut(audioInputQueueHandle, tnc::audio::DEMODULATOR,
-              osWaitForever);
+            audio::post_stop_command_from_isr(audio::DEMODULATOR);
 
             break;
         }
@@ -231,23 +257,31 @@ struct M17Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
                 HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
-            osMessagePut(audioInputQueueHandle, tnc::audio::DEMODULATOR,
-              osWaitForever);
+            audio::post_stop_command_from_isr(audio::DEMODULATOR);
             break;
         }
     }
 
-    void abort() override
+    void inhibit() override
     {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
         state = State::STOPPED;
         send_tone = false;
+        delay_count = 0;
+        stop_count = 0;
         stop_conversion();
         ptt_->off();
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
-            HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
+        HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
-        // Drain the queue.
-        while (osMessageGet(dacOutputQueueHandle_, 0).status == osEventMessage);
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
+
+    void abort() override
+    {
+        request_tx_abort();
+        inhibit();
+        drain_tx_queues();
     }
 
     float bits_per_ms() const override
@@ -263,6 +297,7 @@ private:
      */
     void start_conversion()
     {
+        acquire_conversion_clocks();
         DAC_ChannelConfTypeDef sConfig;
 
         sConfig.DAC_SampleAndHold = DAC_SAMPLEANDHOLD_DISABLE;

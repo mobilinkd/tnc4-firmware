@@ -112,30 +112,41 @@ struct AFSKModulator : Modulator
 
     void set_twist(uint8_t twist) {twist_ = twist;}
 
-    void send(uint8_t bit) override
+    void send_impl(uint8_t bit) override
     {
         switch (running_) {
         case -1:
-            ptt_->on();
+            {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) {
+                    ptt_->on();
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
-                HAL_RCCEx_DisableLSCO();
+                    HAL_RCCEx_DisableLSCO();
 #endif
-
-            fill_first(bit);
-            running_ = 0;
+                    fill_first(bit);
+                    running_ = 0;
+                }
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
             break;
         case 0:
-            fill_last(bit);
-            running_ = 1;
-            start_conversion();
+            {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) {
+                    fill_last(bit);
+                    running_ = 1;
+                    start_conversion();
+                }
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
             break;
         case 1:
-            osMessagePut(dacOutputQueueHandle_, bit, osWaitForever);
+            put_dac_value(bit);
             break;
         }
     }
 
-    void tone(uint16_t freq) override {}
+    void tone_impl(uint16_t freq) override {}
 
     void fill(uint16_t* buffer, bool bit)
     {
@@ -208,19 +219,25 @@ struct AFSKModulator : Modulator
         }
     }
 
-    void abort() override
+    void inhibit() override
     {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
         running_ = -1;
         stop_conversion();
         ptt_->off();
         pos_ = 0;
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
-            HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
+        HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
 
-        // Drain the queue.
-        while (osMessageGet(dacOutputQueueHandle_, 0).status == osEventMessage);
-   }
+    void abort() override
+    {
+        request_tx_abort();
+        inhibit();
+        drain_tx_queues();
+    }
 
    float bits_per_ms() const override
    {
@@ -234,6 +251,7 @@ private:
     */
    void start_conversion()
    {
+       acquire_conversion_clocks();
        DAC_ChannelConfTypeDef sConfig;
 
        sConfig.DAC_SampleAndHold = DAC_SAMPLEANDHOLD_DISABLE;

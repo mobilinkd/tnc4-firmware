@@ -5,6 +5,8 @@
 
 #include "cmsis_os.h"
 
+#include <atomic>
+
 extern "C" void startAfskToneTask(void* arg);
 
 namespace mobilinkd { namespace tnc {
@@ -23,6 +25,7 @@ struct AFSKTestTone
 
     State state_{State::NONE};
     osThreadId testToneTask_{0};
+    mutable std::atomic<bool> active_{false};
 };
 
 }} // mobilinkd::tnc

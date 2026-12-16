@@ -273,6 +273,7 @@ typedef enum {
 // carries the two opaque ack bytes (a0 in the high byte, a1 in the low byte).
 #define CMD_TX_ACK (36 << 16)
 #define CMD_TX_ACK_LAST (51 << 16)
+#define CMD_TX_ABORT (52 << 16)
 
 
 extern int reset_requested;

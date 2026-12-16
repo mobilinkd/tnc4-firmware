@@ -7,6 +7,9 @@ namespace mobilinkd { namespace tnc {
 
 void AFSKModulator::init(const kiss::Hardware &hw)
 {
+    [[maybe_unused]] ClockGuard tim7_guard(GatedClock::Tim7);
+    [[maybe_unused]] ClockGuard dac_guard(GatedClock::Dac1);
+
     set_twist(hw.tx_twist);
 
     // Configure 48MHz clock for 26.4ksps.

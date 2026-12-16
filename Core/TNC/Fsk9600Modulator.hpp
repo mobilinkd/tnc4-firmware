@@ -126,6 +126,9 @@ struct Fsk9600Modulator : Modulator
 
     void deinit() override
     {
+        ClockGuard tim7_guard(GatedClock::Tim7);
+        ClockGuard dac_guard(GatedClock::Dac1);
+
         state = State::STOPPED;
         HAL_DAC_Stop(&hdac1, DAC_CHANNEL_1);
         HAL_TIM_Base_Stop(&htim7);
@@ -153,7 +156,7 @@ struct Fsk9600Modulator : Modulator
 
     PTT* get_ptt() const { return ptt_; }
 
-    void send(uint8_t bit) override
+    void send_impl(uint8_t bit) override
     {
         auto scrambled = lfsr(bit);
 
@@ -168,32 +171,42 @@ struct Fsk9600Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
             HAL_RCCEx_DisableLSCO();
 #endif
+            audio::note_stream_stop();
             osMessagePut(audioInputQueueHandle, tnc::audio::IDLE, osWaitForever);
-            fill_empty(buffer_.data());
-            fill_empty(buffer_.data() + TRANSFER_LEN);
-            ptt_->on();
-            start_conversion();
-            state = State::STARTING;
+            {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) {
+                    fill_empty(buffer_.data());
+                    fill_empty(buffer_.data() + TRANSFER_LEN);
+                    ptt_->on();
+                    start_conversion();
+                    state = State::STARTING;
+                }
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
             break;
         case State::STARTING:
             input_index_ += 1;
             if (input_index_ == BLOCKSIZE) {
-                osMessagePut(dacOutputQueueHandle_, input_buffer_, osWaitForever);
-                state = State::RUNNING;
+                if (put_dac_value(input_buffer_)) {
+                    auto x = taskENTER_CRITICAL_FROM_ISR();
+                    if (!frame_aborted()) state = State::RUNNING;
+                    taskEXIT_CRITICAL_FROM_ISR(x);
+                }
                 input_index_ = 0;
             }
             break;
        case State::RUNNING:
            input_index_ += 1;
             if (input_index_ == BLOCKSIZE) {
-                osMessagePut(dacOutputQueueHandle_, input_buffer_, osWaitForever);
+                put_dac_value(input_buffer_);
                 input_index_ = 0;
             }
             break;
         }
     }
 
-    void tone(uint16_t freq) override {}
+    void tone_impl(uint16_t freq) override {}
 
     // DAC DMA interrupt functions.
 
@@ -267,24 +280,31 @@ struct Fsk9600Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
                 HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
-            osMessagePut(audioInputQueueHandle, tnc::audio::DEMODULATOR, osWaitForever);
+            audio::post_stop_command_from_isr(tnc::audio::DEMODULATOR);
 
             break;
         }
     }
 
-    void abort() override
+    void inhibit() override
     {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
         state = State::STOPPED;
         stop_conversion();
         ptt_->off();
         level = Level::HIGH;
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
-            HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
+        HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
+
+    void abort() override
+    {
+        request_tx_abort();
+        inhibit();
         INFO("Fsk9600Modulator::abort");
-        // Drain the queue.
-        while (osMessageGet(dacOutputQueueHandle_, 0).status == osEventMessage);
+        drain_tx_queues();
     }
 
     float bits_per_ms() const override
@@ -300,6 +320,7 @@ private:
      */
     void start_conversion()
     {
+        acquire_conversion_clocks();
         DAC_ChannelConfTypeDef sConfig;
 
         sConfig.DAC_SampleAndHold = DAC_SAMPLEANDHOLD_DISABLE;

@@ -2,6 +2,8 @@
 // All rights reserved.
 
 #include "AudioInput.hpp"
+#include "AudioRequestState.hpp"
+#include "ClockGate.hpp"
 #include "Afsk1200Demodulator.hpp"
 #include "Fsk9600Demodulator.hpp"
 #include "M17Demodulator.h"
@@ -59,32 +61,264 @@ extern "C" void HAL_ADC_ErrorCallback(ADC_HandleTypeDef* /* hadc */) {
     // HAL_DMA_Start(hadc->DMA_Handle, (uint32_t)&hadc->Instance->DR, (uint32_t)adc_buffer, ADC_BUFFER_SIZE * 2);
 }
 
+namespace mobilinkd { namespace tnc { namespace audio {
+
+namespace {
+AudioRequestState request_state;
+
+bool post_control_message(uint32_t message)
+{
+    return osMessagePut(audioInputQueueHandle, message, 0) == osOK;
+}
+} // namespace
+
+void request_settings_update()
+{
+    bool post;
+    {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        post = request_state.request_update();
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
+    if (!post) return;
+    if (!post_control_message(UPDATE_SETTINGS)) {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        request_state.update_post_failed();
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
+}
+
+void request_stream_amplified_input_level()
+{
+    bool post;
+    uint32_t token = 0;
+    {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        post = request_state.request_stream();
+        token = request_state.stream_token(STREAM_AMPLIFIED_INPUT_LEVEL);
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
+    if (!post) return;
+    if (!post_control_message(token)) {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        request_state.stream_post_failed();
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
+}
+
+void note_stream_stop()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.note_stream_stop();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+bool audio_take_update_request()
+{
+    bool start = false;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    if (request_state.should_start_update()) {
+        request_state.begin_update();
+        start = true;
+    }
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return start;
+}
+
+void audio_begin_update_message()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.begin_update();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+void audio_end_update_pass()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.end_update();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+bool audio_should_start_update()
+{
+    bool start;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    start = request_state.should_start_update();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return start;
+}
+
+bool audio_has_pending_retry()
+{
+    bool pending;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    pending = request_state.has_unposted_work();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return pending;
+}
+
+bool post_stop_command_from_isr(uint32_t state)
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    const bool posted = osMessagePut(audioInputQueueHandle, state, 0) == osOK;
+    if (posted) {
+        request_state.note_stream_stop();
+    } else if (state == DEMODULATOR) {
+        // The DAC is already stopped; keep the RX restart request so the task
+        // loop applies it after older queued commands drain.
+        request_state.request_demod_fallback();
+    }
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return posted;
+}
+
+void select_rx()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.select_rx();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+void deselect_rx()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.deselect_rx();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+bool audio_take_demod_fallback()
+{
+    bool pending;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    pending = request_state.take_demod_fallback();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return pending;
+}
+
+bool audio_should_resume_rx()
+{
+    bool resume;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    resume = request_state.should_resume_rx();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return resume;
+}
+
+bool audio_take_pending_stream()
+{
+    bool start = false;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    start = request_state.begin_stream();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return start;
+}
+
+bool audio_take_stream_message(uint32_t seq)
+{
+    bool run;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    run = request_state.consume_stream_message(seq);
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return run;
+}
+
+bool audio_defer_stream_message(uint32_t seq)
+{
+    bool deferred = false;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    if (seq == (request_state.stream_seq & AudioRequestState::STREAM_SEQ_MASK)
+            && request_state.stream_pending) {
+        request_state.stream_pending = false;
+        deferred = true;
+    }
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return deferred;
+}
+
+void audio_end_stream()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.end_stream();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+}}} // mobilinkd::tnc::audio
+
 extern "C" void startAudioInputTask(void const*) {
 
     using namespace mobilinkd::tnc::audio;
+    using namespace mobilinkd::tnc;
     TNC_DEBUG("startAudioInputTask");
 
     adcPool.init();
 
-    uint8_t adcState = mobilinkd::tnc::audio::IDLE;
-
     while (true) {
-        osEvent event = osMessageGet(audioInputQueueHandle, osWaitForever);
-        if (event.status != osEventMessage) continue;
-        adcState = event.value.v;
+        // Drain queued commands before running coalesced retries, so a retry
+        // cannot jump ahead of an older barrier command.
+        osEvent event = osMessageGet(audioInputQueueHandle, 0);
+        if (event.status != osEventMessage) {
+            if (audio_take_update_request()) {
+                ClockGuard opamp_guard(GatedClock::Opamp);
+                ClockGuard dac_guard(GatedClock::Dac1);
+                setAudioInputLevels();
+                audio_end_update_pass();
+                continue;
+            }
+
+            if (audio_take_pending_stream()) {
+                ClockGuard opamp_guard(GatedClock::Opamp);
+                ClockGuard dac_guard(GatedClock::Dac1);
+                streamAmplifiedInputLevels();
+                audio_end_stream();
+                continue;
+            }
+
+            if (audio_take_demod_fallback()) {
+                continue;
+            }
+
+            if (audio_should_resume_rx()) {
+                ClockGuard opamp_guard(GatedClock::Opamp);
+                ClockGuard dac_guard(GatedClock::Dac1);
+                demodulatorTask();
+                continue;
+            }
+
+            // Bounded wait: a coalesced request whose queue post failed is
+            // retried at the top of this loop instead of relying on a lost wake.
+            event = osMessageGet(audioInputQueueHandle, 10);
+            if (event.status != osEventMessage) continue;
+        }
+
+        const uint32_t raw = event.value.v;
+        const uint8_t adcState = raw & 0xFF;
+        const uint32_t token_seq = raw >> 8;
+
+        const bool needs_analog_clocks = adcState != IDLE && adcState != STOPPED;
+        ClockGuard opamp_guard(GatedClock::Opamp, needs_analog_clocks);
+        ClockGuard dac_guard(GatedClock::Dac1, needs_analog_clocks);
 
         switch (adcState) {
         case STOPPED:
             TNC_DEBUG("STOPPED");
+            deselect_rx();
             // stop();
             break;
         case DEMODULATOR:
             INFO("DEMODULATOR");
+            select_rx();
             demodulatorTask();
             break;
         case STREAM_AMPLIFIED_INPUT_LEVEL:
             TNC_DEBUG("STREAM_AMPLIFIED_INPUT_LEVEL");
-            streamAmplifiedInputLevels();
+            if (audio_should_start_update()) {
+                // Settings changed while streaming: finish calibration before
+                // restarting so the stream runs with the latest settings.
+                audio_defer_stream_message(token_seq);
+            } else if (audio_take_stream_message(token_seq)) {
+                streamAmplifiedInputLevels();
+                audio_end_stream();
+            }
             break;
         case POLL_AMPLIFIED_INPUT_LEVEL:
             TNC_DEBUG("POLL_AMPLIFIED_INPUT_LEVEL");
@@ -118,10 +352,13 @@ extern "C" void startAudioInputTask(void const*) {
             break;
         case UPDATE_SETTINGS:
             TNC_DEBUG("UPDATE_SETTINGS");
+            audio_begin_update_message();
             setAudioInputLevels();
+            audio_end_update_pass();
             break;
         case IDLE:
             INFO("IDLE");
+            deselect_rx();
             break;
         default:
             break;
@@ -200,6 +437,7 @@ void demodulatorTask() {
     while (true) {
         osEvent peek = osMessagePeek(audioInputQueueHandle, 0);
         if (peek.status == osEventMessage) break;
+        if (audio_has_pending_retry()) break;
 
         osEvent evt = osMessageGet(adcInputQueueHandle, osWaitForever);
         if (evt.status != osEventMessage) {
@@ -255,6 +493,7 @@ void streamLevels(uint8_t cmd) {
     while (true) {
         osEvent peek = osMessagePeek(audioInputQueueHandle, 0);
         if (peek.status == osEventMessage) break;
+        if (audio_has_pending_retry()) break;
 
         uint32_t count = 0;
         uint32_t accum = 0;

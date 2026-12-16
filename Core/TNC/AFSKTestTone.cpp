@@ -53,6 +53,7 @@ AFSKTestTone::AFSKTestTone()
 void AFSKTestTone::transmit(State prev)
 {
     if (prev == State::NONE) {
+      getModulator().begin_frame(tx_abort_generation());
       osThreadResume(testToneTask_);
     }
 }
@@ -80,10 +81,23 @@ void AFSKTestTone::both()
 
 void AFSKTestTone::stop()
 {
-    if (state_ == State::NONE) return;
+    {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        const bool idle = state_ == State::NONE && !active_.load();
+        if (idle) {
+            taskEXIT_CRITICAL_FROM_ISR(x);
+            return;
+        }
+        state_ = State::NONE;
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
 
-    state_ = State::NONE;
     getModulator().abort();
+    // Wait for an in-progress fill() to unwind before suspending the task so
+    // it cannot later resume and transmit against a new frame generation.
+    while (active_.load()) {
+        osDelay(1);
+    }
     osThreadSuspend(testToneTask_);
 }
 
@@ -91,10 +105,21 @@ void AFSKTestTone::fill() const
 {
     static State current = State::SPACE;
 
+    State mode;
+    {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        mode = state_;
+        if (mode == State::NONE) {
+            taskEXIT_CRITICAL_FROM_ISR(x);
+            return;
+        }
+        active_.store(true);
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
 
-    switch (state_) {
+    switch (mode) {
     case AFSKTestTone::State::NONE:
-        return;
+        break;
     case AFSKTestTone::State::MARK:
         if (kiss::settings().modem_type == kiss::Hardware::ModemType::M17)
         {
@@ -136,6 +161,8 @@ void AFSKTestTone::fill() const
     default:
         break;
     }
+
+    active_.store(false);
 }
 
 }} // mobilinkd::tnc

@@ -5,6 +5,7 @@
 #include "Digipeater.h"
 #include "IOEventTask.h"
 #include "HdlcFrame.hpp"
+#include "Modulator.hpp"
 
 extern osMessageQId hdlcOutputQueueHandle;
 
@@ -64,6 +65,7 @@ void startDigipeaterTask(void* arg)
     auto digi_frame = digi->rewrite_frame(frame);
     add_ref(digi_frame);  // Digipeater holds a reference
     digi_frame->tx_completion_queue(digipeaterQueueHandle);
+    digi_frame->tx_generation(mobilinkd::tnc::tx_abort_generation());
     osMessagePut(hdlcOutputQueueHandle,
         reinterpret_cast<uint32_t>(digi_frame),
         osWaitForever);

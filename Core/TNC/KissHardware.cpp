@@ -242,8 +242,7 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
         break;
     case hardware::STREAM_INPUT_LEVEL:
         TNC_DEBUG("STREAM_INPUT_VOLUME");
-        osMessagePut(audioInputQueueHandle, audio::STREAM_AMPLIFIED_INPUT_LEVEL,
-            osWaitForever);
+        audio::request_stream_amplified_input_level();
         break;
     case hardware::GET_BATTERY_LEVEL:
       TNC_DEBUG("GET_BATTERY_LEVEL");
@@ -252,18 +251,21 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
         break;
     case hardware::SEND_MARK:
         TNC_DEBUG("SEND_MARK");
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         getAFSKTestTone().mark();
         break;
     case hardware::SEND_SPACE:
         TNC_DEBUG("SEND_SPACE");
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         getAFSKTestTone().space();
         break;
     case hardware::SEND_BOTH:
         TNC_DEBUG("SEND_BOTH");
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         getAFSKTestTone().both();
@@ -271,11 +273,13 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
     case hardware::STOP_TX:
         TNC_DEBUG("STOP_TX");
         getAFSKTestTone().stop();
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         break;
     case hardware::RESET:
         TNC_DEBUG("RESET");
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::DEMODULATOR,
             osWaitForever);
         break;
@@ -318,8 +322,7 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
         TNC_DEBUG("ADJUST_INPUT_LEVELS");
         osMessagePut(audioInputQueueHandle, audio::AUTO_ADJUST_INPUT_LEVEL,
             osWaitForever);
-        osMessagePut(audioInputQueueHandle, audio::STREAM_AMPLIFIED_INPUT_LEVEL,
-            osWaitForever);
+        audio::request_stream_amplified_input_level();
         break;
 
     case hardware::SET_INPUT_GAIN:
@@ -328,10 +331,8 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
         input_gain += *it;
         TNC_DEBUG("SET_INPUT_GAIN = %d", input_gain);
         update_crc();
-        osMessagePut(audioInputQueueHandle, audio::UPDATE_SETTINGS,
-            osWaitForever);
-        osMessagePut(audioInputQueueHandle, audio::STREAM_AMPLIFIED_INPUT_LEVEL,
-            osWaitForever);
+        audio::request_settings_update();
+        audio::request_stream_amplified_input_level();
         [[fallthrough]];
     case hardware::GET_INPUT_GAIN:
         TNC_DEBUG("GET_INPUT_GAIN");
@@ -342,10 +343,8 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
         TNC_DEBUG("SET_INPUT_TWIST");
         rx_twist = *it;
         update_crc();
-        osMessagePut(audioInputQueueHandle, audio::UPDATE_SETTINGS,
-            osWaitForever);
-        osMessagePut(audioInputQueueHandle, audio::STREAM_AMPLIFIED_INPUT_LEVEL,
-            osWaitForever);
+        audio::request_settings_update();
+        audio::request_stream_amplified_input_level();
         [[fallthrough]];
     case hardware::GET_INPUT_TWIST:
         TNC_DEBUG("GET_INPUT_TWIST");
@@ -367,8 +366,7 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
 
     case hardware::STREAM_AMPLIFIED_INPUT:
         TNC_DEBUG("STREAM_AMPLIFIED_INPUT");
-        osMessagePut(audioInputQueueHandle, audio::STREAM_AMPLIFIED_INPUT_LEVEL,
-            osWaitForever);
+        audio::request_stream_amplified_input_level();
         break;
 
     case hardware::GET_TXDELAY:
@@ -553,6 +551,7 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
 #endif
         osMessagePut(audioInputQueueHandle, audio::POLL_TWIST_LEVEL,
             osWaitForever);
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         reply(hardware::GET_FIRMWARE_VERSION, (uint8_t*) FIRMWARE_VERSION,
@@ -622,8 +621,7 @@ void Hardware::handle_ext_request(hdlc::IoFrame* frame) {
             ERROR("Unsupported modem type");
         }
         osMessagePut(hdlcOutputQueueHandle, 0, osWaitForever);      // Reset encoder/modulator.
-        osMessagePut(audioInputQueueHandle, audio::UPDATE_SETTINGS, // Reset decoder/demodulator.
-            osWaitForever);
+        audio::request_settings_update();
         [[fallthrough]];
     case hardware::EXT_GET_MODEM_TYPE[1]:
         TNC_DEBUG("EXT_GET_MODEM_TYPE");
