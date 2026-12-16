@@ -9,6 +9,7 @@
 #include "ModulatorTask.hpp"
 #include "Modulator.hpp"
 #include "HDLCEncoder.hpp"
+#include "serial_number.h"
 #ifndef NUCLEOTNC
 #include "KissHardware.h"
 #endif
@@ -408,8 +409,13 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
 
     case hardware::GET_SERIAL_NUMBER:
         TNC_DEBUG("GET_SERIAL_NUMBER");
-        reply(hardware::GET_SERIAL_NUMBER, (uint8_t*) serial_number_64,
-            sizeof(serial_number_64) - 1);
+        {
+            uint8_t reply_buffer[24];
+            uint16_t len = format_serial_number_reply(reply_buffer,
+                sizeof(reply_buffer), hardware::GET_SERIAL_NUMBER,
+                serial_number_64);
+            ioport->write(reply_buffer, len, 6, osWaitForever);
+        }
         break;
 
     case hardware::SET_PTT_CHANNEL:

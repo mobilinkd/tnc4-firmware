@@ -26,3 +26,21 @@ static inline void format_serial_number(char* out, size_t size,
             (unsigned long) serial_number);
     }
 }
+
+/*
+ * Build a direct GET_SERIAL_NUMBER hardware reply: the hardware command byte
+ * followed by the exact serial number string, with no trailing NUL padding.
+ */
+static inline uint16_t format_serial_number_reply(uint8_t* out, size_t capacity,
+    uint8_t command, const char* serial_number)
+{
+    if (capacity < 2) return 0;
+
+    size_t len = 0;
+    while (serial_number[len] != '\0' && len + 2 <= capacity) {
+        out[len + 1] = (uint8_t) serial_number[len];
+        ++len;
+    }
+    out[0] = command;
+    return (uint16_t) (len + 1);
+}
