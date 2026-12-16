@@ -238,6 +238,9 @@ bool write_serial()
         return false;
     }
 
+    // Provisioning uses the first 16 bytes of the host-facing serial-number
+    // string, which starts with the 12-hex-digit UID-derived prefix.  The
+    // suffix (programmed serial or "NONE") may be truncated by this field.
     if (HAL_UART_Transmit(&huart3, reinterpret_cast<uint8_t*>(serial_number_64),
         16, 1000) != HAL_OK)
     {

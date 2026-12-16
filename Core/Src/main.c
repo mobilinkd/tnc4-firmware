@@ -32,6 +32,7 @@
 #include "KissHardware.h"
 #include "Log.h"
 #include "power.h"
+#include "serial_number.h"
 
 
 /* USER CODE END Includes */
@@ -192,14 +193,8 @@ void encode_serial_number()
     serial[4] = uid[7];
     serial[5] = uid[6];
 
-    snprintf(
-        serial_number_64,
-        sizeof(serial_number_64),
-        "%02X%02X%02X%02X%02X%02X (%04lu)",
-        serial[0], serial[1], serial[2],
-        serial[3], serial[4], serial[5],
-        mobilinkd_serial_number
-    );
+    format_serial_number(serial_number_64, sizeof(serial_number_64),
+        serial, mobilinkd_serial_number);
 }
 
 /* USER CODE END 0 */
