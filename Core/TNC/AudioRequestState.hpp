@@ -107,8 +107,10 @@ struct AudioRequestState
 
     void select_rx()
     {
+        // Dispatching an older queued DEMODULATOR must not erase a newer
+        // post-TX demod_fallback request; only a newer stop/stream request
+        // clears the fallback.
         rx_selected = true;
-        demod_fallback = false;
     }
 
     void deselect_rx()

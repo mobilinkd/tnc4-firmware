@@ -284,6 +284,44 @@ void test_newer_stop_or_stream_overrides_rx_restore()
     CHECK(!streamed.should_resume_rx());
 }
 
+void test_older_demod_and_idle_dispatch_preserves_newer_fallback()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState state;
+
+    // TX completion post fails while the queue already holds older
+    // [DEMODULATOR, IDLE] entries.  The fallback is newer than both.
+    state.request_demod_fallback();
+
+    // Dispatch older DEMODULATOR then older IDLE.
+    state.select_rx();
+    CHECK(state.demod_fallback);              // older DEMOD must not clear it
+    state.deselect_rx();
+    CHECK(!state.rx_selected);
+    CHECK(state.demod_fallback);              // older IDLE must not clear it
+
+    // Queue drained: apply the fallback and RX resumes.
+    CHECK(state.take_demod_fallback());
+    CHECK(state.rx_selected);
+    CHECK(!state.demod_fallback);
+    CHECK(state.should_resume_rx());
+
+    // Opposite order: a newer IDLE or stream request clears the fallback.
+    AudioRequestState newer_idle;
+    newer_idle.request_demod_fallback();
+    newer_idle.note_stream_stop();
+    CHECK(!newer_idle.demod_fallback);
+    CHECK(!newer_idle.should_resume_rx());
+
+    AudioRequestState newer_stream;
+    newer_stream.request_demod_fallback();
+    newer_stream.request_stream();
+    CHECK(!newer_stream.demod_fallback);
+    CHECK(!newer_stream.rx_selected);
+    CHECK(!newer_stream.should_resume_rx());
+}
+
 void test_demod_fallback_from_failed_isr_post()
 {
     using namespace mobilinkd::tnc::audio;
@@ -324,6 +362,7 @@ int main()
     test_stream_sequence_rollover();
     test_rx_resumes_after_failed_settings_retry();
     test_newer_stop_or_stream_overrides_rx_restore();
+    test_older_demod_and_idle_dispatch_preserves_newer_fallback();
     test_demod_fallback_from_failed_isr_post();
 
     if (failures != 0) {
