@@ -25,6 +25,13 @@ struct AudioRequestState
     bool stream_resume = false;
     uint32_t stream_seq = 0;
 
+    // RX/settings ordering.  rx_selected records that demodulation is the
+    // selected audio mode so a failed UPDATE_SETTINGS retry can restore it
+    // without a new command.  demod_fallback records a failed ISR DEMODULATOR
+    // post and is applied by the task loop after older queued commands drain.
+    bool rx_selected = false;
+    bool demod_fallback = false;
+
     static constexpr uint32_t STREAM_SEQ_MASK = 0xFFFFFFu;
 
     // Returns true if the caller should post one UPDATE_SETTINGS message.
@@ -66,6 +73,10 @@ struct AudioRequestState
     // sequence even if an older token is still sitting in the queue.
     bool request_stream()
     {
+        // A newer stream command supersedes RX selection and any pending RX
+        // restart fallback.
+        rx_selected = false;
+        demod_fallback = false;
         if (stream_active) {
             stream_resume = true;
             return false;
@@ -91,7 +102,40 @@ struct AudioRequestState
     // strand a failed post until the next external command.
     bool has_unposted_work() const
     {
-        return should_start_update() || should_start_stream();
+        return should_start_update() || should_start_stream() || demod_fallback;
+    }
+
+    void select_rx()
+    {
+        rx_selected = true;
+        demod_fallback = false;
+    }
+
+    void deselect_rx()
+    {
+        rx_selected = false;
+    }
+
+    // A failed post-TX DEMODULATOR wake is retried from task context.
+    void request_demod_fallback()
+    {
+        demod_fallback = true;
+    }
+
+    bool take_demod_fallback()
+    {
+        if (!demod_fallback) return false;
+        demod_fallback = false;
+        rx_selected = true;
+        return true;
+    }
+
+    // RX may resume only after higher-priority coalesced retries finish and
+    // only if no newer stop/stream command deselected RX.
+    bool should_resume_rx() const
+    {
+        return rx_selected && !demod_fallback && !stream_active
+            && !should_start_update() && !should_start_stream();
     }
 
     void stream_post_failed()
@@ -109,6 +153,7 @@ struct AudioRequestState
         if (!should_start_stream()) return false;
         stream_active = true;
         stream_requested = false;
+        rx_selected = false;
         return true;
     }
 
@@ -122,6 +167,7 @@ struct AudioRequestState
         if (!stream_requested || stream_active) return false;
         stream_active = true;
         stream_requested = false;
+        rx_selected = false;
         return true;
     }
 
@@ -142,6 +188,11 @@ struct AudioRequestState
     {
         stream_requested = false;
         stream_resume = false;
+        // A stop-like command posted now supersedes earlier RX selection and
+        // any pending demod fallback.  A DEMODULATOR command posted after this
+        // will select RX when it is processed.
+        rx_selected = false;
+        demod_fallback = false;
     }
 };
 

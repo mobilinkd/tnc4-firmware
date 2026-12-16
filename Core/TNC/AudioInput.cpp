@@ -163,9 +163,45 @@ bool post_stop_command_from_isr(uint32_t state)
     const bool posted = osMessagePut(audioInputQueueHandle, state, 0) == osOK;
     if (posted) {
         request_state.note_stream_stop();
+    } else if (state == DEMODULATOR) {
+        // The DAC is already stopped; keep the RX restart request so the task
+        // loop applies it after older queued commands drain.
+        request_state.request_demod_fallback();
     }
     taskEXIT_CRITICAL_FROM_ISR(x);
     return posted;
+}
+
+void select_rx()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.select_rx();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+void deselect_rx()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.deselect_rx();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+bool audio_take_demod_fallback()
+{
+    bool pending;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    pending = request_state.take_demod_fallback();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return pending;
+}
+
+bool audio_should_resume_rx()
+{
+    bool resume;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    resume = request_state.should_resume_rx();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return resume;
 }
 
 bool audio_take_pending_stream()
@@ -237,6 +273,17 @@ extern "C" void startAudioInputTask(void const*) {
                 continue;
             }
 
+            if (audio_take_demod_fallback()) {
+                continue;
+            }
+
+            if (audio_should_resume_rx()) {
+                ClockGuard opamp_guard(GatedClock::Opamp);
+                ClockGuard dac_guard(GatedClock::Dac1);
+                demodulatorTask();
+                continue;
+            }
+
             // Bounded wait: a coalesced request whose queue post failed is
             // retried at the top of this loop instead of relying on a lost wake.
             event = osMessageGet(audioInputQueueHandle, 10);
@@ -254,10 +301,12 @@ extern "C" void startAudioInputTask(void const*) {
         switch (adcState) {
         case STOPPED:
             TNC_DEBUG("STOPPED");
+            deselect_rx();
             // stop();
             break;
         case DEMODULATOR:
             INFO("DEMODULATOR");
+            select_rx();
             demodulatorTask();
             break;
         case STREAM_AMPLIFIED_INPUT_LEVEL:
@@ -309,6 +358,7 @@ extern "C" void startAudioInputTask(void const*) {
             break;
         case IDLE:
             INFO("IDLE");
+            deselect_rx();
             break;
         default:
             break;
@@ -443,6 +493,7 @@ void streamLevels(uint8_t cmd) {
     while (true) {
         osEvent peek = osMessagePeek(audioInputQueueHandle, 0);
         if (peek.status == osEventMessage) break;
+        if (audio_has_pending_retry()) break;
 
         uint32_t count = 0;
         uint32_t accum = 0;

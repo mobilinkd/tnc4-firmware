@@ -240,6 +240,74 @@ void test_stream_sequence_rollover()
     state.end_stream();
 }
 
+void test_rx_resumes_after_failed_settings_retry()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState state;
+    state.select_rx();                        // DEMODULATOR command processed
+
+    CHECK(state.request_update());
+    state.update_post_failed();
+    CHECK(state.rx_selected);
+    CHECK(state.has_unposted_work());
+    CHECK(!state.should_resume_rx());         // calibration runs first
+
+    state.begin_update();                     // outer loop runs calibration
+    CHECK(!state.has_unposted_work());
+    state.end_update();
+    CHECK(state.should_resume_rx());          // RX restores without a command
+}
+
+void test_newer_stop_or_stream_overrides_rx_restore()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState stopped;
+    stopped.select_rx();
+    CHECK(stopped.request_update());
+    stopped.update_post_failed();
+    stopped.note_stream_stop();               // newer IDLE posted
+    stopped.begin_update();
+    stopped.end_update();
+    CHECK(!stopped.rx_selected);
+    CHECK(!stopped.should_resume_rx());
+
+    AudioRequestState streamed;
+    streamed.select_rx();
+    CHECK(streamed.request_update());
+    streamed.update_post_failed();
+    CHECK(streamed.request_stream());         // newer STREAM
+    CHECK(!streamed.rx_selected);
+    streamed.begin_update();
+    streamed.end_update();
+    CHECK(!streamed.should_resume_rx());
+}
+
+void test_demod_fallback_from_failed_isr_post()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState state;
+    state.request_demod_fallback();
+    CHECK(state.demod_fallback);
+    CHECK(state.has_unposted_work());
+    CHECK(state.take_demod_fallback());
+    CHECK(state.rx_selected);
+    CHECK(!state.demod_fallback);
+    CHECK(state.should_resume_rx());
+
+    AudioRequestState streamed;
+    streamed.request_demod_fallback();
+    CHECK(streamed.request_stream());         // newer stream overrides fallback
+    CHECK(!streamed.demod_fallback);
+
+    AudioRequestState stopped;
+    stopped.request_demod_fallback();
+    stopped.note_stream_stop();               // newer stop overrides fallback
+    CHECK(!stopped.demod_fallback);
+}
+
 } // namespace
 
 int main()
@@ -254,6 +322,9 @@ int main()
     test_post_failure_retries_from_loop();
     test_update_post_failure_is_visible_to_running_mode();
     test_stream_sequence_rollover();
+    test_rx_resumes_after_failed_settings_retry();
+    test_newer_stop_or_stream_overrides_rx_restore();
+    test_demod_fallback_from_failed_isr_post();
 
     if (failures != 0) {
         std::printf("%d failure(s)\n", failures);

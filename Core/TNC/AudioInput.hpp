@@ -103,6 +103,8 @@ void request_settings_update();
 void request_stream_amplified_input_level();
 void note_stream_stop();
 bool post_stop_command_from_isr(uint32_t state);
+void select_rx();
+void deselect_rx();
 float readTwist();
 
 void demodulatorTask();
