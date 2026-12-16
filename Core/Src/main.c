@@ -107,7 +107,7 @@ osMessageQId hdlcOutputQueueHandle;
 uint8_t hdlcOutputQueueBuffer[ 8 * sizeof( uint32_t ) ];
 osStaticMessageQDef_t hdlcOutputQueueControlBlock;
 osMessageQId dacOutputQueueHandle;
-uint8_t dacOutputQueueBuffer[ 128 * sizeof( uint32_t ) ];
+uint8_t dacOutputQueueBuffer[ 128 * sizeof( uint8_t ) ];
 osStaticMessageQDef_t dacOutputQueueControlBlock;
 osMessageQId adcInputQueueHandle;
 uint8_t adcInputQueueBuffer[ 3 * sizeof( void* ) ];
@@ -156,6 +156,12 @@ uint16_t mobilindk_date_code;
 uint32_t mobilinkd_serial_number;
 
 extern TIM_HandleTypeDef htim15;
+
+// 32-bit DAC symbol queue for generation-tagged symbols.  The CubeMX-generated
+// dacOutputQueue remains untouched; the handle is replaced in RTOS_QUEUES.
+uint8_t dacOutputQueue32Buffer[ 128 * sizeof( uint32_t ) ];
+osStaticMessageQDef_t dacOutputQueue32ControlBlock;
+osMessageQStaticDef(dacOutputQueue32, 128, uint32_t, dacOutputQueue32Buffer, &dacOutputQueue32ControlBlock);
 
 /* USER CODE END PV */
 
@@ -645,7 +651,7 @@ int main(void)
   hdlcOutputQueueHandle = osMessageCreate(osMessageQ(hdlcOutputQueue), NULL);
 
   /* definition and creation of dacOutputQueue */
-  osMessageQStaticDef(dacOutputQueue, 128, uint32_t, dacOutputQueueBuffer, &dacOutputQueueControlBlock);
+  osMessageQStaticDef(dacOutputQueue, 128, uint8_t, dacOutputQueueBuffer, &dacOutputQueueControlBlock);
   dacOutputQueueHandle = osMessageCreate(osMessageQ(dacOutputQueue), NULL);
 
   /* definition and creation of adcInputQueue */
@@ -658,6 +664,7 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
+  dacOutputQueueHandle = osMessageCreate(osMessageQ(dacOutputQueue32), NULL);
 
 #pragma GCC diagnostic pop
 

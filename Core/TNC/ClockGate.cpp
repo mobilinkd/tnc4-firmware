@@ -79,8 +79,8 @@ void configure_runtime_clocks_on_disconnect()
 
 }} // mobilinkd::tnc
 
-// Raw clock helpers for HAL MSP hooks, sharing the same critical section as
-// the managed clocks without changing ownership counts.
+// Raw USART3 clock helpers for the Bluetooth EXTI1 path, sharing the same
+// critical section as the managed clocks without changing ownership counts.
 #define TNC_RAW_CLOCK_HELPERS(suffix, macro_enable, macro_disable)          \
     extern "C" void tnc_enable_##suffix##_clock_raw(void)                   \
     {                                                                        \
@@ -95,10 +95,6 @@ void configure_runtime_clocks_on_disconnect()
         taskEXIT_CRITICAL_FROM_ISR(x);                                       \
     }
 
-TNC_RAW_CLOCK_HELPERS(opamp, __HAL_RCC_OPAMP_CLK_ENABLE, __HAL_RCC_OPAMP_CLK_DISABLE)
-TNC_RAW_CLOCK_HELPERS(tim6, __HAL_RCC_TIM6_CLK_ENABLE, __HAL_RCC_TIM6_CLK_DISABLE)
-TNC_RAW_CLOCK_HELPERS(tim7, __HAL_RCC_TIM7_CLK_ENABLE, __HAL_RCC_TIM7_CLK_DISABLE)
-TNC_RAW_CLOCK_HELPERS(dac1, __HAL_RCC_DAC1_CLK_ENABLE, __HAL_RCC_DAC1_CLK_DISABLE)
 TNC_RAW_CLOCK_HELPERS(usart3, __HAL_RCC_USART3_CLK_ENABLE, __HAL_RCC_USART3_CLK_DISABLE)
 
 #undef TNC_RAW_CLOCK_HELPERS

@@ -31,14 +31,48 @@ namespace mobilinkd { namespace tnc { namespace audio {
 int16_t virtual_ground{0};
 float i_vgnd{0.0f};
 
+// Runtime OPAMP reconfiguration without HAL_OPAMP_DeInit/Init.  The CubeMX
+// MSP hooks own the generated OPAMP clock counter and GPIO setup; changing
+// gain while ClockGuard holds the clock must not make those hooks gate it or
+// race managed RCC writes.  This mirrors the configuration HAL_OPAMP_Init
+// performs after its MspInit (the pins and clock are already configured).
+static void configure_input_opamp()
+{
+    constexpr uint32_t OPAMP_INIT_MASK_PGA =
+        OPAMP_CSR_OPALPM | OPAMP_CSR_OPAMODE | OPAMP_CSR_PGGAIN |
+        OPAMP_CSR_VMSEL | OPAMP_CSR_VPSEL | OPAMP_CSR_USERTRIM;
+    constexpr uint32_t OPAMP_INIT_MASK_FOLLOWER =
+        OPAMP_CSR_OPALPM | OPAMP_CSR_OPAMODE | OPAMP_CSR_VPSEL |
+        OPAMP_CSR_USERTRIM;
+    constexpr uint32_t OPAMP_CONFIG_RESET_BITS =
+        OPAMP_CSR_OPALPM | OPAMP_CSR_OPAMODE | OPAMP_CSR_PGGAIN |
+        OPAMP_CSR_VMSEL | OPAMP_CSR_VPSEL | OPAMP_CSR_CALON |
+        OPAMP_CSR_USERTRIM;
+
+    CLEAR_BIT(hopamp1.Instance->CSR,
+        OPAMP_CONFIG_RESET_BITS | OPAMP_CSR_OPAMPxEN);
+
+    if (hopamp1.Init.Mode == OPAMP_PGA_MODE) {
+        MODIFY_REG(hopamp1.Instance->CSR, OPAMP_INIT_MASK_PGA,
+            hopamp1.Init.PowerMode | hopamp1.Init.Mode |
+            hopamp1.Init.PgaGain | hopamp1.Init.InvertingInput |
+            hopamp1.Init.NonInvertingInput | hopamp1.Init.UserTrimming);
+    } else {
+        MODIFY_REG(hopamp1.Instance->CSR, OPAMP_INIT_MASK_FOLLOWER,
+            hopamp1.Init.PowerMode | hopamp1.Init.Mode |
+            hopamp1.Init.NonInvertingInput | hopamp1.Init.UserTrimming);
+    }
+
+    MODIFY_REG(OPAMP1->CSR, OPAMP1_CSR_OPARANGE,
+        hopamp1.Init.PowerSupplyRange);
+}
+
 void set_input_gain(int level)
 {
     uint32_t dc_offset{};
 
-    // Stop and de-init the op amp before changing its state.
+    // Stop the op amp before changing its state.
     if (HAL_OPAMP_Stop(&hopamp1) != HAL_OK)
-        CxxErrorHandler();
-    if (HAL_OPAMP_DeInit(&hopamp1) != HAL_OK)
         CxxErrorHandler();
 
     level = std::max(0, level);
@@ -78,9 +112,8 @@ void set_input_gain(int level)
     if (HAL_DAC_SetValue(&hdac1, DAC_CHANNEL_2, DAC_ALIGN_12B_R, dc_offset) != HAL_OK)
         CxxErrorHandler();
 
-    // Init and start the op amp after the change.
-    if (HAL_OPAMP_Init(&hopamp1) != HAL_OK)
-        CxxErrorHandler();
+    // Configure and start the op amp after the change.
+    configure_input_opamp();
     if (HAL_OPAMP_Start(&hopamp1)!= HAL_OK)
         CxxErrorHandler();
 }

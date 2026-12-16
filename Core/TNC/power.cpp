@@ -22,7 +22,6 @@
 #include <atomic>
 
 extern osMessageQId ioEventQueueHandle;
-extern "C" void tnc_disable_opamp_clock_raw(void);
 extern RTC_HandleTypeDef hrtc;
 extern ADC_HandleTypeDef BATTERY_ADC_HANDLE;
 extern ADC_HandleTypeDef DEMODULATOR_ADC_HANDLE;
@@ -747,7 +746,6 @@ void configure_device_for_stop2(int8_t usb_connected)
 
     HAL_OPAMP_DeInit(&hopamp1);
     HAL_OPAMP_DeInit(&hopamp2);
-    tnc_disable_opamp_clock_raw();
     HAL_COMP_DeInit(&hcomp1);
     HAL_TIM_Base_DeInit(&htim6);
     HAL_TIM_Base_DeInit(&htim7);
@@ -815,7 +813,6 @@ void configure_device_for_stop1()
 {
     HAL_OPAMP_DeInit(&hopamp1);
     HAL_OPAMP_DeInit(&hopamp2);
-    tnc_disable_opamp_clock_raw();
     HAL_COMP_DeInit(&hcomp1);
     HAL_TIM_Base_DeInit(&htim6);
     HAL_TIM_Base_DeInit(&htim7);
