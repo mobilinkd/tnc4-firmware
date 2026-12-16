@@ -1,3 +1,6 @@
+// Copyright 2026 Mobilinkd LLC <rob@mobilinkd.com>
+// All rights reserved.
+//
 // Host-side unit tests for the serial number string formatter (issue #7).
 
 #include "serial_number.h"
