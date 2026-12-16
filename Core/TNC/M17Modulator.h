@@ -220,9 +220,7 @@ struct M17Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
                 HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
-            audio::note_stream_stop();
-            osMessagePut(audioInputQueueHandle, tnc::audio::DEMODULATOR,
-              osWaitForever);
+            audio::post_stop_command_from_isr(audio::DEMODULATOR);
 
             break;
         }
@@ -259,9 +257,7 @@ struct M17Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
                 HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
-            audio::note_stream_stop();
-            osMessagePut(audioInputQueueHandle, tnc::audio::DEMODULATOR,
-              osWaitForever);
+            audio::post_stop_command_from_isr(audio::DEMODULATOR);
             break;
         }
     }

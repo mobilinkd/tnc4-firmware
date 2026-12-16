@@ -30,6 +30,23 @@ inline bool tx_aborted(uint32_t generation)
     return tx_abort_generation() != generation;
 }
 
+// DAC queue entries carry an 8-bit symbol plus the low 24 bits of its frame
+// abort generation in the upper bits, so abort cleanup can discard stale
+// symbols without touching symbols from a newly admitted frame.
+constexpr uint32_t DAC_SYMBOL_GEN_MASK = 0xFFFFFFu;
+
+inline uint32_t encode_dac_symbol(uint8_t symbol, uint32_t generation)
+{
+    return ((generation & DAC_SYMBOL_GEN_MASK) << 8) | symbol;
+}
+
+inline uint8_t decode_dac_symbol(uint32_t value)
+{
+    return static_cast<uint8_t>(value & 0xFF);
+}
+
+void drain_stale_dac_symbols();
+
 // Drain every pending TX queue: DAC bit queue, host frame queue, and the M17
 // air-frame queue.  Queued frames are released with TxResult::ABORTED.
 void drain_tx_queues();
@@ -148,21 +165,18 @@ protected:
     uint32_t frame_generation_{0};
     bool conversion_active_{false};
 
-    static void drain_dac_bits()
-    {
-        while (osMessageGet(dacOutputQueueHandle, 0).status == osEventMessage) {}
-    }
-
     bool put_dac_value(uint32_t value)
     {
         if (frame_aborted()) return false;
-        if (osMessagePut(dacOutputQueueHandle, value, osWaitForever) != osOK) {
+        const uint32_t encoded =
+            encode_dac_symbol(static_cast<uint8_t>(value), frame_generation_);
+        if (osMessagePut(dacOutputQueueHandle, encoded, osWaitForever) != osOK) {
             return false;
         }
         if (frame_aborted()) {
-            // The abort drained the queue while this send was blocked; make
-            // sure the value that woke us does not remain as a stale bit.
-            drain_dac_bits();
+            // The abort drained the queue while this send was blocked; discard
+            // only stale symbols so any newer-generation work is preserved.
+            drain_stale_dac_symbols();
             return false;
         }
         return true;

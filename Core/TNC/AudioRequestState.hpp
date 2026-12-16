@@ -25,6 +25,8 @@ struct AudioRequestState
     bool stream_resume = false;
     uint32_t stream_seq = 0;
 
+    static constexpr uint32_t STREAM_SEQ_MASK = 0xFFFFFFu;
+
     // Returns true if the caller should post one UPDATE_SETTINGS message.
     bool request_update()
     {
@@ -81,7 +83,15 @@ struct AudioRequestState
 
     uint32_t stream_token(uint32_t message) const
     {
-        return (stream_seq << 8) | (message & 0xFF);
+        return ((stream_seq & STREAM_SEQ_MASK) << 8) | (message & 0xFF);
+    }
+
+    // True when coalesced work has no queued wake token and must be retried by
+    // the outer audio loop.  Running audio modes check this so they cannot
+    // strand a failed post until the next external command.
+    bool has_unposted_work() const
+    {
+        return should_start_update() || should_start_stream();
     }
 
     void stream_post_failed()
@@ -106,7 +116,7 @@ struct AudioRequestState
     // and should start streaming now.
     bool consume_stream_message(uint32_t seq)
     {
-        if (seq != stream_seq) return false;   // stale token from before a stop
+        if (seq != (stream_seq & STREAM_SEQ_MASK)) return false;   // stale token
         if (!stream_pending) return false;
         stream_pending = false;
         if (!stream_requested || stream_active) return false;

@@ -31,43 +31,62 @@ void request_tx_abort()
     tx_abort_state.abort();
 }
 
-void drain_tx_queues()
+void drain_stale_dac_symbols()
 {
-    // DAC bit queue contains uint8_t values, not frame pointers.
-    while (osMessageGet(dacOutputQueueHandle, 0).status == osEventMessage) {}
-
-    // Keep control sentinels and frames admitted after the abort; release only
-    // stale generations so a late producer cannot have its fresh work dropped.
-    constexpr size_t HDLC_QUEUE_DEPTH = 8;
-    hdlc::IoFrame* keep[HDLC_QUEUE_DEPTH];
+    constexpr size_t DAC_QUEUE_DEPTH = 128;
+    static uint32_t keep[DAC_QUEUE_DEPTH];
     size_t kept = 0;
-    bool saw_reset = false;
+    const uint32_t current_gen = tx_abort_generation() & DAC_SYMBOL_GEN_MASK;
+
+    auto x = taskENTER_CRITICAL_FROM_ISR();
     while (true) {
-        osEvent evt = osMessageGet(hdlcOutputQueueHandle, 0);
+        osEvent evt = osMessageGet(dacOutputQueueHandle, 0);
         if (evt.status != osEventMessage) break;
-        auto frame = reinterpret_cast<hdlc::IoFrame*>(evt.value.p);
-        if (frame == nullptr) {
-            saw_reset = true;
-            continue;
+        if (((evt.value.v >> 8) & DAC_SYMBOL_GEN_MASK) == current_gen) {
+            if (kept < DAC_QUEUE_DEPTH) keep[kept++] = evt.value.v;
         }
-        if (tx_aborted(frame->tx_generation())) {
-            hdlc::finish_tx(frame, hdlc::TxResult::ABORTED);
-            hdlc::release(frame);
-        } else if (kept < HDLC_QUEUE_DEPTH) {
-            keep[kept++] = frame;
-        } else {
-            // Queue cannot hold more than HDLC_QUEUE_DEPTH entries; defensive.
-            hdlc::finish_tx(frame, hdlc::TxResult::ABORTED);
-            hdlc::release(frame);
-        }
-    }
-    // Preserve the encoder reset sentinel (mode change) rather than dropping it.
-    if (saw_reset) {
-        osMessagePut(hdlcOutputQueueHandle, 0, osWaitForever);
     }
     for (size_t i = 0; i != kept; ++i) {
+        osMessagePut(dacOutputQueueHandle, keep[i], 0);
+    }
+    taskEXIT_CRITICAL_FROM_ISR(x);
+}
+
+void drain_tx_queues()
+{
+    // DAC entries carry a generation; keep only current-generation symbols.
+    drain_stale_dac_symbols();
+
+    // Pop all entries under one critical section so no producer can refill a
+    // freed slot between entries, then reinsert live entries in FIFO order
+    // (including any null reset barrier).  Stale frames are terminalized after
+    // the critical section so completion/release can use queue APIs safely.
+    constexpr size_t HDLC_QUEUE_DEPTH = 8;
+    void* items[HDLC_QUEUE_DEPTH];
+    size_t count = 0;
+    hdlc::IoFrame* stale[HDLC_QUEUE_DEPTH];
+    size_t stale_count = 0;
+
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    while (count < HDLC_QUEUE_DEPTH) {
+        osEvent evt = osMessageGet(hdlcOutputQueueHandle, 0);
+        if (evt.status != osEventMessage) break;
+        items[count++] = evt.value.p;
+    }
+    for (size_t i = 0; i != count; ++i) {
+        auto frame = reinterpret_cast<hdlc::IoFrame*>(items[i]);
+        if (frame != nullptr && tx_aborted(frame->tx_generation())) {
+            if (stale_count < HDLC_QUEUE_DEPTH) stale[stale_count++] = frame;
+            continue;
+        }
         osMessagePut(hdlcOutputQueueHandle,
-            reinterpret_cast<uint32_t>(keep[i]), osWaitForever);
+            reinterpret_cast<uint32_t>(items[i]), 0);
+    }
+    taskEXIT_CRITICAL_FROM_ISR(x);
+
+    for (size_t i = 0; i != stale_count; ++i) {
+        hdlc::finish_tx(stale[i], hdlc::TxResult::ABORTED);
+        hdlc::release(stale[i]);
     }
 
     mobilinkd::drain_m17_encoder_input_queue();
@@ -85,7 +104,7 @@ mobilinkd::Encoder* encoder;
 extern "C" void HAL_DAC_ConvHalfCpltCallbackCh1(DAC_HandleTypeDef*) {
     osEvent evt = osMessageGet(dacOutputQueueHandle, 0);
     if (evt.status == osEventMessage) {
-        modulator->fill_first(evt.value.v);
+        modulator->fill_first(mobilinkd::tnc::decode_dac_symbol(evt.value.v));
     } else {
         modulator->empty_first();
     }
@@ -94,7 +113,7 @@ extern "C" void HAL_DAC_ConvHalfCpltCallbackCh1(DAC_HandleTypeDef*) {
 extern "C" void HAL_DAC_ConvCpltCallbackCh1(DAC_HandleTypeDef*) {
     osEvent evt = osMessageGet(dacOutputQueueHandle, 0);
     if (evt.status == osEventMessage) {
-        modulator->fill_last(evt.value.v);
+        modulator->fill_last(mobilinkd::tnc::decode_dac_symbol(evt.value.v));
     } else {
         modulator->empty_last();
     }

@@ -200,12 +200,43 @@ void test_post_failure_retries_from_loop()
     CHECK(!state.stream_pending);
     CHECK(state.stream_requested);
     CHECK(state.should_start_stream());
+    CHECK(state.has_unposted_work());        // demodulator loop must yield
 
     // Retry without a queued token can use the same sequence.
     CHECK(state.request_stream());
     CHECK(state.stream_token(STREAM_MSG) == token);
     CHECK(state.stream_pending);
+    CHECK(!state.has_unposted_work());
     CHECK(state.consume_stream_message(token >> 8));
+    state.end_stream();
+}
+
+void test_update_post_failure_is_visible_to_running_mode()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState state;
+
+    CHECK(state.request_update());
+    state.update_post_failed();
+    CHECK(state.has_unposted_work());
+    state.begin_update();
+    CHECK(!state.has_unposted_work());
+    state.end_update();
+}
+
+void test_stream_sequence_rollover()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState state;
+    state.stream_seq = AudioRequestState::STREAM_SEQ_MASK;
+
+    CHECK(state.request_stream());
+    const uint32_t token = state.stream_token(STREAM_MSG);
+    CHECK((token >> 8) == 0);                 // packed 24-bit sequence wrapped
+    CHECK(state.consume_stream_message(token >> 8));
+    CHECK(state.stream_active);
     state.end_stream();
 }
 
@@ -221,6 +252,8 @@ int main()
     test_old_token_does_not_cancel_new_stream_request();
     test_stop_cancels_resume();
     test_post_failure_retries_from_loop();
+    test_update_post_failure_is_visible_to_running_mode();
+    test_stream_sequence_rollover();
 
     if (failures != 0) {
         std::printf("%d failure(s)\n", failures);

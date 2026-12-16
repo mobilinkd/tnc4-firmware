@@ -148,6 +148,26 @@ bool audio_should_start_update()
     return start;
 }
 
+bool audio_has_pending_retry()
+{
+    bool pending;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    pending = request_state.has_unposted_work();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return pending;
+}
+
+bool post_stop_command_from_isr(uint32_t state)
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    const bool posted = osMessagePut(audioInputQueueHandle, state, 0) == osOK;
+    if (posted) {
+        request_state.note_stream_stop();
+    }
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return posted;
+}
+
 bool audio_take_pending_stream()
 {
     bool start = false;
@@ -170,7 +190,8 @@ bool audio_defer_stream_message(uint32_t seq)
 {
     bool deferred = false;
     auto x = taskENTER_CRITICAL_FROM_ISR();
-    if (seq == request_state.stream_seq && request_state.stream_pending) {
+    if (seq == (request_state.stream_seq & AudioRequestState::STREAM_SEQ_MASK)
+            && request_state.stream_pending) {
         request_state.stream_pending = false;
         deferred = true;
     }
@@ -366,6 +387,7 @@ void demodulatorTask() {
     while (true) {
         osEvent peek = osMessagePeek(audioInputQueueHandle, 0);
         if (peek.status == osEventMessage) break;
+        if (audio_has_pending_retry()) break;
 
         osEvent evt = osMessageGet(adcInputQueueHandle, osWaitForever);
         if (evt.status != osEventMessage) {

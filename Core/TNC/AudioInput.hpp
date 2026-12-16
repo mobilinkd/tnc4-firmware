@@ -102,6 +102,7 @@ levels_type readLevels(uint32_t channel);
 void request_settings_update();
 void request_stream_amplified_input_level();
 void note_stream_stop();
+bool post_stop_command_from_isr(uint32_t state);
 float readTwist();
 
 void demodulatorTask();

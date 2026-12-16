@@ -107,7 +107,7 @@ osMessageQId hdlcOutputQueueHandle;
 uint8_t hdlcOutputQueueBuffer[ 8 * sizeof( uint32_t ) ];
 osStaticMessageQDef_t hdlcOutputQueueControlBlock;
 osMessageQId dacOutputQueueHandle;
-uint8_t dacOutputQueueBuffer[ 128 * sizeof( uint8_t ) ];
+uint8_t dacOutputQueueBuffer[ 128 * sizeof( uint32_t ) ];
 osStaticMessageQDef_t dacOutputQueueControlBlock;
 osMessageQId adcInputQueueHandle;
 uint8_t adcInputQueueBuffer[ 3 * sizeof( void* ) ];
@@ -645,7 +645,7 @@ int main(void)
   hdlcOutputQueueHandle = osMessageCreate(osMessageQ(hdlcOutputQueue), NULL);
 
   /* definition and creation of dacOutputQueue */
-  osMessageQStaticDef(dacOutputQueue, 128, uint8_t, dacOutputQueueBuffer, &dacOutputQueueControlBlock);
+  osMessageQStaticDef(dacOutputQueue, 128, uint32_t, dacOutputQueueBuffer, &dacOutputQueueControlBlock);
   dacOutputQueueHandle = osMessageCreate(osMessageQ(dacOutputQueue), NULL);
 
   /* definition and creation of adcInputQueue */

@@ -40,28 +40,35 @@ void drain_m17_encoder_input_queue()
 {
     if (!m17EncoderInputQueueHandle) return;
 
-    // Keep frames admitted after the abort; only discard stale generations.
     constexpr size_t QUEUE_DEPTH = 3;
-    tnc::hdlc::IoFrame* keep[QUEUE_DEPTH];
-    size_t kept = 0;
-    while (true) {
+    void* items[QUEUE_DEPTH];
+    tnc::hdlc::IoFrame* stale[QUEUE_DEPTH];
+    size_t count = 0;
+    size_t stale_count = 0;
+
+    // Hold the critical section across pop/reinsert so a producer cannot refill
+    // a freed slot before live frames are put back in FIFO order.
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    while (count < QUEUE_DEPTH) {
         osEvent evt = osMessageGet(m17EncoderInputQueueHandle, 0);
         if (evt.status != osEventMessage) break;
-        auto frame = static_cast<tnc::hdlc::IoFrame*>(evt.value.p);
+        items[count++] = evt.value.p;
+    }
+    for (size_t i = 0; i != count; ++i) {
+        auto frame = static_cast<tnc::hdlc::IoFrame*>(items[i]);
         if (!frame) continue;
         if (tx_aborted(frame->tx_generation())) {
-            tnc::hdlc::finish_tx(frame, tnc::hdlc::TxResult::ABORTED);
-            tnc::hdlc::release(frame);
-        } else if (kept < QUEUE_DEPTH) {
-            keep[kept++] = frame;
-        } else {
-            tnc::hdlc::finish_tx(frame, tnc::hdlc::TxResult::ABORTED);
-            tnc::hdlc::release(frame);
+            if (stale_count < QUEUE_DEPTH) stale[stale_count++] = frame;
+            continue;
         }
-    }
-    for (size_t i = 0; i != kept; ++i) {
         osMessagePut(m17EncoderInputQueueHandle,
-            reinterpret_cast<uint32_t>(keep[i]), 0);
+            reinterpret_cast<uint32_t>(items[i]), 0);
+    }
+    taskEXIT_CRITICAL_FROM_ISR(x);
+
+    for (size_t i = 0; i != stale_count; ++i) {
+        tnc::hdlc::finish_tx(stale[i], tnc::hdlc::TxResult::ABORTED);
+        tnc::hdlc::release(stale[i]);
     }
 }
 

@@ -81,9 +81,17 @@ void AFSKTestTone::both()
 
 void AFSKTestTone::stop()
 {
-    if (state_ == State::NONE && !active_.load()) return;
+    {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        const bool idle = state_ == State::NONE && !active_.load();
+        if (idle) {
+            taskEXIT_CRITICAL_FROM_ISR(x);
+            return;
+        }
+        state_ = State::NONE;
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
 
-    state_ = State::NONE;
     getModulator().abort();
     // Wait for an in-progress fill() to unwind before suspending the task so
     // it cannot later resume and transmit against a new frame generation.
@@ -97,12 +105,21 @@ void AFSKTestTone::fill() const
 {
     static State current = State::SPACE;
 
-    if (state_ == State::NONE) return;
-    active_.store(true);
+    State mode;
+    {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        mode = state_;
+        if (mode == State::NONE) {
+            taskEXIT_CRITICAL_FROM_ISR(x);
+            return;
+        }
+        active_.store(true);
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
 
-    switch (state_) {
+    switch (mode) {
     case AFSKTestTone::State::NONE:
-        return;
+        break;
     case AFSKTestTone::State::MARK:
         if (kiss::settings().modem_type == kiss::Hardware::ModemType::M17)
         {
