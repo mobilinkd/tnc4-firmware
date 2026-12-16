@@ -48,7 +48,7 @@ void drain_m17_encoder_input_queue()
 
     // Hold the critical section across pop/reinsert so a producer cannot refill
     // a freed slot before live frames are put back in FIFO order.
-    auto x = taskENTER_CRITICAL_FROM_ISR();
+    taskENTER_CRITICAL();
     while (count < QUEUE_DEPTH) {
         osEvent evt = osMessageGet(m17EncoderInputQueueHandle, 0);
         if (evt.status != osEventMessage) break;
@@ -64,7 +64,7 @@ void drain_m17_encoder_input_queue()
         osMessagePut(m17EncoderInputQueueHandle,
             reinterpret_cast<uint32_t>(items[i]), 0);
     }
-    taskEXIT_CRITICAL_FROM_ISR(x);
+    taskEXIT_CRITICAL();
 
     for (size_t i = 0; i != stale_count; ++i) {
         tnc::hdlc::finish_tx(stale[i], tnc::hdlc::TxResult::ABORTED);

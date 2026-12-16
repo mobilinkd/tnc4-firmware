@@ -38,7 +38,7 @@ void drain_stale_dac_symbols()
     size_t kept = 0;
     const uint32_t current_gen = tx_abort_generation() & DAC_SYMBOL_GEN_MASK;
 
-    auto x = taskENTER_CRITICAL_FROM_ISR();
+    taskENTER_CRITICAL();
     while (true) {
         osEvent evt = osMessageGet(dacOutputQueueHandle, 0);
         if (evt.status != osEventMessage) break;
@@ -49,7 +49,7 @@ void drain_stale_dac_symbols()
     for (size_t i = 0; i != kept; ++i) {
         osMessagePut(dacOutputQueueHandle, keep[i], 0);
     }
-    taskEXIT_CRITICAL_FROM_ISR(x);
+    taskEXIT_CRITICAL();
 }
 
 void drain_tx_queues()
@@ -67,7 +67,7 @@ void drain_tx_queues()
     hdlc::IoFrame* stale[HDLC_QUEUE_DEPTH];
     size_t stale_count = 0;
 
-    auto x = taskENTER_CRITICAL_FROM_ISR();
+    taskENTER_CRITICAL();
     while (count < HDLC_QUEUE_DEPTH) {
         osEvent evt = osMessageGet(hdlcOutputQueueHandle, 0);
         if (evt.status != osEventMessage) break;
@@ -82,7 +82,7 @@ void drain_tx_queues()
         osMessagePut(hdlcOutputQueueHandle,
             reinterpret_cast<uint32_t>(items[i]), 0);
     }
-    taskEXIT_CRITICAL_FROM_ISR(x);
+    taskEXIT_CRITICAL();
 
     for (size_t i = 0; i != stale_count; ++i) {
         hdlc::finish_tx(stale[i], hdlc::TxResult::ABORTED);
