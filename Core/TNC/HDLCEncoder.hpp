@@ -89,6 +89,7 @@ struct Encoder : public ::mobilinkd::Encoder
                         send_raw(IDLE);
                         send_raw(IDLE);
                         if (!duplex_) {
+                          audio::note_stream_stop();
                           osMessagePut(audioInputQueueHandle, audio::DEMODULATOR,
                             osWaitForever);
                         }
@@ -213,7 +214,7 @@ struct Encoder : public ::mobilinkd::Encoder
      * @param frame
      */
     void process(IoFrame* frame) {
-        frame_generation_ = tx_abort_generation();
+        frame_generation_ = frame->tx_generation();
         modulator_->begin_frame(frame_generation_);
         ones_ = 0;      // Reset the ones count for each frame.
 
@@ -248,6 +249,7 @@ struct Encoder : public ::mobilinkd::Encoder
                 return;
             }
             if (!duplex_) {
+                audio::note_stream_stop();
                 osMessagePut(audioInputQueueHandle, audio::IDLE, osWaitForever);
             }
             send_delay();
@@ -279,16 +281,7 @@ struct Encoder : public ::mobilinkd::Encoder
     }
 
     void notify_completion(IoFrame* frame, TxResult result) {
-        // Record the result unconditionally.  hdlc::release() reads it to
-        // decide whether an ACK-mode frame was actually committed, and a frame
-        // with no completion queue attached (the ordinary case) would
-        // otherwise look like it was never transmitted.
-        frame->tx_result(result);
-
-        auto q = frame->tx_completion_queue();
-        if (q) {
-            osMessagePut(q, reinterpret_cast<uint32_t>(frame), 0);
-        }
+        finish_tx(frame, result);
     }
 
     void send_delay() {

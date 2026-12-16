@@ -79,6 +79,10 @@ private:
     uint8_t ref_count_{1};
     osMessageQId tx_completion_queue_{0};
     TxResult tx_result_{TxResult::NONE};
+    // Abort generation stamped when the frame is admitted to the TX path.  It
+    // is immutable for the life of the frame so a frame queued before abort can
+    // never be mistaken for work admitted after the abort.
+    uint32_t tx_generation_{0};
 
 #ifndef EXCLUDE_CRC
     uint16_t compute_crc(iterator first) {
@@ -149,6 +153,9 @@ public:
     TxResult tx_result() const { return tx_result_; }
     void tx_result(TxResult r) { tx_result_ = r; }
 
+    uint32_t tx_generation() const { return tx_generation_; }
+    void tx_generation(uint32_t g) { tx_generation_ = g; }
+
     void clear() {
         data_.clear();
         crc_ = -1;
@@ -162,6 +169,7 @@ public:
         ref_count_ = 1;
         tx_completion_queue_ = 0;
         tx_result_ = TxResult::NONE;
+        tx_generation_ = 0;
     }
 
     void assign(data_type& data) {
@@ -309,6 +317,17 @@ IoFramePool& ioFramePool(void);
  */
 void release(IoFrame* frame);
 void add_ref(IoFrame* frame);
+
+// Record a terminal TX result and hand the frame to its completion queue (if
+// any).  The caller still owns the queue reference and must release() it.
+inline void finish_tx(IoFrame* frame, TxResult result)
+{
+    frame->tx_result(result);
+    auto q = frame->tx_completion_queue();
+    if (q) {
+        osMessagePut(q, reinterpret_cast<uintptr_t>(frame), 0);
+    }
+}
 
 IoFrame* acquire(void);
 IoFrame* acquire_wait(void);

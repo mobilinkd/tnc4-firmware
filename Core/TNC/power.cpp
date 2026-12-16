@@ -22,6 +22,7 @@
 #include <atomic>
 
 extern osMessageQId ioEventQueueHandle;
+extern "C" void tnc_disable_opamp_clock_raw(void);
 extern RTC_HandleTypeDef hrtc;
 extern ADC_HandleTypeDef BATTERY_ADC_HANDLE;
 extern ADC_HandleTypeDef DEMODULATOR_ADC_HANDLE;
@@ -746,6 +747,7 @@ void configure_device_for_stop2(int8_t usb_connected)
 
     HAL_OPAMP_DeInit(&hopamp1);
     HAL_OPAMP_DeInit(&hopamp2);
+    tnc_disable_opamp_clock_raw();
     HAL_COMP_DeInit(&hcomp1);
     HAL_TIM_Base_DeInit(&htim6);
     HAL_TIM_Base_DeInit(&htim7);
@@ -813,6 +815,7 @@ void configure_device_for_stop1()
 {
     HAL_OPAMP_DeInit(&hopamp1);
     HAL_OPAMP_DeInit(&hopamp2);
+    tnc_disable_opamp_clock_raw();
     HAL_COMP_DeInit(&hcomp1);
     HAL_TIM_Base_DeInit(&htim6);
     HAL_TIM_Base_DeInit(&htim7);
@@ -1301,9 +1304,13 @@ void configure_power_on_connect()
 {
     enable_adc_clk();
     configure_runtime_clocks_on_connect();
-    __HAL_RCC_CRC_CLK_ENABLE();
-    __HAL_RCC_I2C1_CLK_ENABLE();
-    __HAL_RCC_RNG_CLK_ENABLE();
+    {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        __HAL_RCC_CRC_CLK_ENABLE();
+        __HAL_RCC_I2C1_CLK_ENABLE();
+        __HAL_RCC_RNG_CLK_ENABLE();
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
     HAL_RTCEx_SetLowPowerCalib(&hrtc, RTC_LPCAL_RESET);
 }
 
@@ -1318,9 +1325,13 @@ void configure_power_on_disconnect()
 {
     disable_adc_clk();
     configure_runtime_clocks_on_disconnect();
-    __HAL_RCC_CRC_CLK_DISABLE();
-    __HAL_RCC_I2C1_CLK_DISABLE();
-    __HAL_RCC_RNG_CLK_DISABLE();
+    {
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        __HAL_RCC_CRC_CLK_DISABLE();
+        __HAL_RCC_I2C1_CLK_DISABLE();
+        __HAL_RCC_RNG_CLK_DISABLE();
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
     HAL_RTCEx_SetLowPowerCalib(&hrtc, RTC_LPCAL_SET);
 }
 

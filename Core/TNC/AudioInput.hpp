@@ -101,6 +101,7 @@ typedef std::tuple<uint16_t, uint16_t, uint16_t, uint16_t> levels_type;
 levels_type readLevels(uint32_t channel);
 void request_settings_update();
 void request_stream_amplified_input_level();
+void note_stream_stop();
 float readTwist();
 
 void demodulatorTask();

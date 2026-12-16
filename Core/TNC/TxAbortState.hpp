@@ -3,30 +3,36 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 namespace mobilinkd { namespace tnc {
 
-// Monotonic transmit abort generation.  Encoders capture current() when they
-// start a frame; abort() invalidates every frame that captured an older value,
-// while frames started after the abort capture the new generation and proceed.
+// Monotonic transmit abort generation.  Encoders capture the value stamped on a
+// frame when it is admitted to the TX path; abort() invalidates every frame
+// carrying an older value, while frames admitted after the abort carry the new
+// generation and proceed.  The increment is atomic because abort() can be
+// called from both task and ISR context.
 class TxAbortState
 {
 public:
-    uint32_t current() const { return generation_; }
+    uint32_t current() const
+    {
+        return generation_.load(std::memory_order_acquire);
+    }
 
     void abort()
     {
-        generation_ = generation_ + 1;
+        generation_.fetch_add(1, std::memory_order_acq_rel);
     }
 
     bool aborted(uint32_t generation) const
     {
-        return generation != generation_;
+        return current() != generation;
     }
 
 private:
-    volatile uint32_t generation_ = 0;
+    std::atomic<uint32_t> generation_{0};
 };
 
 }} // mobilinkd::tnc

@@ -111,35 +111,54 @@ struct M17Modulator : Modulator
 
         if (frame_aborted()) return;
 
-        switch (state)
+        if (state == State::STOPPING || state == State::STOPPED)
         {
-        case State::STOPPING:
-        case State::STOPPED:
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
             HAL_RCCEx_DisableLSCO();
 #endif
             delay_count = 0;
             txdelay = kiss::settings().txdelay * 12 - 5;
-            fill_empty(buffer_.data());
-            fill_empty(buffer_.data() + TRANSFER_LEN);
-            state = State::STARTING;
-            [[fallthrough]];
-        case State::STARTING:
+            auto x = taskENTER_CRITICAL_FROM_ISR();
+            if (!frame_aborted()) {
+                fill_empty(buffer_.data());
+                fill_empty(buffer_.data() + TRANSFER_LEN);
+                state = State::STARTING;
+            }
+            taskEXIT_CRITICAL_FROM_ISR(x);
+            if (state != State::STARTING) return;
+        }
+
+        if (state == State::STARTING)
+        {
+            audio::note_stream_stop();
             osMessagePut(audioInputQueueHandle, tnc::audio::IDLE,
               osWaitForever);
             if (frame_aborted()) return;
-            start_conversion();
-            ptt_->on();
+            {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) {
+                    start_conversion();
+                    ptt_->on();
+                }
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
+            if (frame_aborted()) return;
             while (delay_count < txdelay) {
                 if (frame_aborted()) return;
                 osThreadYield();
             }
             stop_count = FLUSH_LEN;
-            if (put_dac_value(bits)) state = State::RUNNING;
-            break;
-        case State::RUNNING:
+            if (put_dac_value(bits)) {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) state = State::RUNNING;
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
+            return;
+        }
+
+        if (state == State::RUNNING)
+        {
             put_dac_value(bits);
-            break;
         }
     }
 
@@ -201,6 +220,7 @@ struct M17Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
                 HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
+            audio::note_stream_stop();
             osMessagePut(audioInputQueueHandle, tnc::audio::DEMODULATOR,
               osWaitForever);
 
@@ -239,22 +259,32 @@ struct M17Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
                 HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
+            audio::note_stream_stop();
             osMessagePut(audioInputQueueHandle, tnc::audio::DEMODULATOR,
               osWaitForever);
             break;
         }
     }
 
-    void abort() override
+    void inhibit() override
     {
-        request_tx_abort();
+        auto x = taskENTER_CRITICAL_FROM_ISR();
         state = State::STOPPED;
         send_tone = false;
+        delay_count = 0;
+        stop_count = 0;
         stop_conversion();
         ptt_->off();
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
-            HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
+        HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
+
+    void abort() override
+    {
+        request_tx_abort();
+        inhibit();
         drain_tx_queues();
     }
 

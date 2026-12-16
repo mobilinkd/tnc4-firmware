@@ -116,18 +116,29 @@ struct AFSKModulator : Modulator
     {
         switch (running_) {
         case -1:
-            ptt_->on();
+            {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) {
+                    ptt_->on();
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
-                HAL_RCCEx_DisableLSCO();
+                    HAL_RCCEx_DisableLSCO();
 #endif
-
-            fill_first(bit);
-            running_ = 0;
+                    fill_first(bit);
+                    running_ = 0;
+                }
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
             break;
         case 0:
-            fill_last(bit);
-            running_ = 1;
-            start_conversion();
+            {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) {
+                    fill_last(bit);
+                    running_ = 1;
+                    start_conversion();
+                }
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
             break;
         case 1:
             put_dac_value(bit);
@@ -208,19 +219,25 @@ struct AFSKModulator : Modulator
         }
     }
 
-    void abort() override
+    void inhibit() override
     {
-        request_tx_abort();
+        auto x = taskENTER_CRITICAL_FROM_ISR();
         running_ = -1;
         stop_conversion();
         ptt_->off();
         pos_ = 0;
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
-            HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
+        HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
 
+    void abort() override
+    {
+        request_tx_abort();
+        inhibit();
         drain_tx_queues();
-   }
+    }
 
    float bits_per_ms() const override
    {

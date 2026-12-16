@@ -3,10 +3,16 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace mobilinkd { namespace tnc { namespace audio {
 
 // Pure coalescing state for audioInputQueue control requests. The firmware
 // wrapper in AudioInput.cpp protects every access with a critical section.
+//
+// Stream requests carry a sequence number into their queued message so a stop
+// command posted after the request can cancel it without letting the stale
+// queued token start a newer request that was posted after the stop.
 struct AudioRequestState
 {
     bool update_dirty = false;
@@ -17,6 +23,7 @@ struct AudioRequestState
     bool stream_pending = false;
     bool stream_active = false;
     bool stream_resume = false;
+    uint32_t stream_seq = 0;
 
     // Returns true if the caller should post one UPDATE_SETTINGS message.
     bool request_update()
@@ -44,29 +51,37 @@ struct AudioRequestState
         update_dirty = false;
     }
 
-    bool finish_update_pass()
-    {
-        if (!update_dirty) return false;
-        update_dirty = false;
-        return true;
-    }
-
+    // End one calibration pass.  Dirty state from a setting changed during the
+    // pass is preserved so the main loop can decide whether to run another
+    // pass, after checking queued barrier commands.
     void end_update()
     {
         update_active = false;
     }
 
-    // Returns true if the caller should post one STREAM message.
+    // Returns true if the caller should post one STREAM message, encoded with
+    // stream_token().  A new request after note_stream_stop() gets a fresh
+    // sequence even if an older token is still sitting in the queue.
     bool request_stream()
     {
         if (stream_active) {
             stream_resume = true;
             return false;
         }
+        if (stream_requested) {
+            if (stream_pending) return false;
+            stream_pending = true;
+            return true;
+        }
         stream_requested = true;
-        if (stream_pending) return false;
         stream_pending = true;
+        stream_seq = stream_seq + 1;
         return true;
+    }
+
+    uint32_t stream_token(uint32_t message) const
+    {
+        return (stream_seq << 8) | (message & 0xFF);
     }
 
     void stream_post_failed()
@@ -87,9 +102,11 @@ struct AudioRequestState
         return true;
     }
 
-    // Returns true if a queued STREAM message should run now.
-    bool consume_stream_message()
+    // Returns true if the queued STREAM token belongs to the current request
+    // and should start streaming now.
+    bool consume_stream_message(uint32_t seq)
     {
+        if (seq != stream_seq) return false;   // stale token from before a stop
         if (!stream_pending) return false;
         stream_pending = false;
         if (!stream_requested || stream_active) return false;
@@ -107,10 +124,13 @@ struct AudioRequestState
         }
     }
 
-    void clear_stream_request()
+    // A stop-like command (IDLE, DEMODULATOR, STOPPED) was posted.  Cancel any
+    // stream request made before it; a request posted afterwards gets a new
+    // sequence and still starts.  The pending flag is intentionally left alone
+    // so an older queued token is retired by its sequence check.
+    void note_stream_stop()
     {
         stream_requested = false;
-        stream_pending = false;
         stream_resume = false;
     }
 };

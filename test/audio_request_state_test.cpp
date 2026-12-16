@@ -20,6 +20,8 @@ int failures = 0;
         }                                                                    \
     } while (0)
 
+constexpr uint32_t STREAM_MSG = 3;
+
 void test_update_pending_and_active_coalesce()
 {
     using namespace mobilinkd::tnc::audio;
@@ -43,13 +45,15 @@ void test_update_pending_and_active_coalesce()
     CHECK(state.update_dirty);
     CHECK(state.update_active);
 
-    CHECK(state.finish_update_pass());        // dirty -> run one more pass
+    state.end_update();                       // pass complete; dirty survives
+    CHECK(!state.update_active);
+    CHECK(state.update_dirty);
+    CHECK(state.should_start_update());       // main loop may start another pass
+
+    state.begin_update();
     CHECK(state.update_active);
     CHECK(!state.update_dirty);
-
-    CHECK(!state.finish_update_pass());       // no more changes
     state.end_update();
-    CHECK(!state.update_active);
     CHECK(!state.should_start_update());
 }
 
@@ -68,7 +72,6 @@ void test_update_post_failure_retries_from_loop()
     state.begin_update();
     CHECK(state.update_active);
     CHECK(!state.should_start_update());
-    CHECK(!state.finish_update_pass());
     state.end_update();
     CHECK(!state.should_start_update());
 }
@@ -84,8 +87,9 @@ void test_stream_coalesces_and_resumes_after_update()
     CHECK(state.stream_pending);
     CHECK(!state.should_start_stream());
     CHECK(!state.request_stream());           // already pending
+    const uint32_t token = state.stream_token(STREAM_MSG);
 
-    CHECK(state.consume_stream_message());    // STREAM message dequeued
+    CHECK(state.consume_stream_message(token >> 8));
     CHECK(!state.stream_pending);
     CHECK(state.stream_active);
     CHECK(!state.stream_requested);
@@ -110,41 +114,98 @@ void test_stream_coalesces_and_resumes_after_update()
     CHECK(!state.should_start_stream());
 }
 
-void test_stream_stops_on_unrelated_command()
+void test_stop_before_stream_request_does_not_cancel_it()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState state;
+
+    // [IDLE, STREAM]: the stop is posted first, then a stream request arrives.
+    state.note_stream_stop();
+    CHECK(state.request_stream());
+    const uint32_t token = state.stream_token(STREAM_MSG);
+    CHECK(state.consume_stream_message(token >> 8));
+    CHECK(state.stream_active);
+    state.end_stream();
+}
+
+void test_stream_before_stop_is_cancelled()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState state;
+
+    // [STREAM, IDLE]: request first, stop posted second.
+    CHECK(state.request_stream());
+    const uint32_t token = state.stream_token(STREAM_MSG);
+    state.note_stream_stop();
+    CHECK(!state.stream_requested);
+    CHECK(!state.consume_stream_message(token >> 8));
+    CHECK(!state.stream_pending);
+    CHECK(!state.should_start_stream());
+}
+
+void test_old_token_does_not_cancel_new_stream_request()
+{
+    using namespace mobilinkd::tnc::audio;
+
+    AudioRequestState state;
+
+    // [STREAM1, DEMODULATOR, STREAM2]: old token is stale; the new request has
+    // a fresh sequence and its token still starts after the stop command.
+    CHECK(state.request_stream());
+    const uint32_t old_token = state.stream_token(STREAM_MSG);
+    state.note_stream_stop();
+
+    CHECK(state.request_stream());
+    const uint32_t new_token = state.stream_token(STREAM_MSG);
+    CHECK(new_token != old_token);
+
+    CHECK(!state.consume_stream_message(old_token >> 8));
+    CHECK(state.stream_pending);
+    CHECK(state.stream_requested);
+    CHECK(state.consume_stream_message(new_token >> 8));
+    CHECK(state.stream_active);
+    state.end_stream();
+}
+
+void test_stop_cancels_resume()
 {
     using namespace mobilinkd::tnc::audio;
 
     AudioRequestState state;
 
     CHECK(state.request_stream());
-    CHECK(state.consume_stream_message());
+    const uint32_t token = state.stream_token(STREAM_MSG);
+    CHECK(state.consume_stream_message(token >> 8));
     CHECK(state.stream_active);
 
-    // A POLL or IDLE message makes streamLevels() return; no new stream request
-    // was made, so streaming must not restart automatically.
+    CHECK(!state.request_stream());           // resume requested while active
+    CHECK(state.stream_resume);
+    state.note_stream_stop();                 // stop posted after the request
+    CHECK(!state.stream_resume);
     state.end_stream();
     CHECK(!state.should_start_stream());
 }
 
-void test_clear_stream_request_and_post_failure()
+void test_post_failure_retries_from_loop()
 {
     using namespace mobilinkd::tnc::audio;
 
     AudioRequestState state;
 
     CHECK(state.request_stream());
-    state.clear_stream_request();
-    CHECK(!state.stream_requested);
-    CHECK(!state.stream_pending);
-    CHECK(!state.should_start_stream());
-    CHECK(!state.consume_stream_message());
-
-    CHECK(state.request_stream());
+    const uint32_t token = state.stream_token(STREAM_MSG);
     state.stream_post_failed();
     CHECK(!state.stream_pending);
     CHECK(state.stream_requested);
     CHECK(state.should_start_stream());
-    CHECK(state.begin_stream());
+
+    // Retry without a queued token can use the same sequence.
+    CHECK(state.request_stream());
+    CHECK(state.stream_token(STREAM_MSG) == token);
+    CHECK(state.stream_pending);
+    CHECK(state.consume_stream_message(token >> 8));
     state.end_stream();
 }
 
@@ -155,8 +216,11 @@ int main()
     test_update_pending_and_active_coalesce();
     test_update_post_failure_retries_from_loop();
     test_stream_coalesces_and_resumes_after_update();
-    test_stream_stops_on_unrelated_command();
-    test_clear_stream_request_and_post_failure();
+    test_stop_before_stream_request_does_not_cancel_it();
+    test_stream_before_stop_is_cancelled();
+    test_old_token_does_not_cancel_new_stream_request();
+    test_stop_cancels_resume();
+    test_post_failure_retries_from_loop();
 
     if (failures != 0) {
         std::printf("%d failure(s)\n", failures);

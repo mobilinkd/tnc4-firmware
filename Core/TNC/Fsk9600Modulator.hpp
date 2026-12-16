@@ -171,18 +171,28 @@ struct Fsk9600Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
             HAL_RCCEx_DisableLSCO();
 #endif
+            audio::note_stream_stop();
             osMessagePut(audioInputQueueHandle, tnc::audio::IDLE, osWaitForever);
-            if (frame_aborted()) return;
-            fill_empty(buffer_.data());
-            fill_empty(buffer_.data() + TRANSFER_LEN);
-            ptt_->on();
-            start_conversion();
-            state = State::STARTING;
+            {
+                auto x = taskENTER_CRITICAL_FROM_ISR();
+                if (!frame_aborted()) {
+                    fill_empty(buffer_.data());
+                    fill_empty(buffer_.data() + TRANSFER_LEN);
+                    ptt_->on();
+                    start_conversion();
+                    state = State::STARTING;
+                }
+                taskEXIT_CRITICAL_FROM_ISR(x);
+            }
             break;
         case State::STARTING:
             input_index_ += 1;
             if (input_index_ == BLOCKSIZE) {
-                if (put_dac_value(input_buffer_)) state = State::RUNNING;
+                if (put_dac_value(input_buffer_)) {
+                    auto x = taskENTER_CRITICAL_FROM_ISR();
+                    if (!frame_aborted()) state = State::RUNNING;
+                    taskEXIT_CRITICAL_FROM_ISR(x);
+                }
                 input_index_ = 0;
             }
             break;
@@ -270,22 +280,30 @@ struct Fsk9600Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
                 HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
+            audio::note_stream_stop();
             osMessagePut(audioInputQueueHandle, tnc::audio::DEMODULATOR, osWaitForever);
 
             break;
         }
     }
 
-    void abort() override
+    void inhibit() override
     {
-        request_tx_abort();
+        auto x = taskENTER_CRITICAL_FROM_ISR();
         state = State::STOPPED;
         stop_conversion();
         ptt_->off();
         level = Level::HIGH;
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
-            HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
+        HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
+        taskEXIT_CRITICAL_FROM_ISR(x);
+    }
+
+    void abort() override
+    {
+        request_tx_abort();
+        inhibit();
         INFO("Fsk9600Modulator::abort");
         drain_tx_queues();
     }

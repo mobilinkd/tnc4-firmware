@@ -112,6 +112,7 @@ void test_acquire_release_basics()
     CHECK(frame->port() == 0);
     CHECK(frame->kiss_ack_req() == false);
     CHECK(frame->tx_result() == TxResult::NONE);
+    CHECK(frame->tx_generation() == 0);
 
     pool.release(frame);
     CHECK(pool.size() == 4);
@@ -180,6 +181,7 @@ void test_release_clears_frame_for_reuse()
     char dummy_queue = 0;
     target->tx_completion_queue(&dummy_queue);
     target->tx_result(TxResult::ABORTED);
+    target->tx_generation(7);
 
     pool.release(target);
     CHECK(pool.size() == 1);
@@ -196,6 +198,7 @@ void test_release_clears_frame_for_reuse()
         CHECK(reused->kiss_ack_req() == false);
         CHECK(reused->tx_completion_queue() == nullptr);
         CHECK(reused->tx_result() == TxResult::NONE);
+        CHECK(reused->tx_generation() == 0);
         pool.release(reused);
     }
 

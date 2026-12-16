@@ -81,10 +81,15 @@ void AFSKTestTone::both()
 
 void AFSKTestTone::stop()
 {
-    if (state_ == State::NONE) return;
+    if (state_ == State::NONE && !active_.load()) return;
 
     state_ = State::NONE;
     getModulator().abort();
+    // Wait for an in-progress fill() to unwind before suspending the task so
+    // it cannot later resume and transmit against a new frame generation.
+    while (active_.load()) {
+        osDelay(1);
+    }
     osThreadSuspend(testToneTask_);
 }
 
@@ -92,6 +97,8 @@ void AFSKTestTone::fill() const
 {
     static State current = State::SPACE;
 
+    if (state_ == State::NONE) return;
+    active_.store(true);
 
     switch (state_) {
     case AFSKTestTone::State::NONE:
@@ -137,6 +144,8 @@ void AFSKTestTone::fill() const
     default:
         break;
     }
+
+    active_.store(false);
 }
 
 }} // mobilinkd::tnc

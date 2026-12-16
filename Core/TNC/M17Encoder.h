@@ -88,15 +88,7 @@ private:
     static void encoderTask(void const*);
 
     void notify_completion(tnc::hdlc::IoFrame* frame, tnc::hdlc::TxResult result) {
-        // Record the result unconditionally: hdlc::release() reads tx_result
-        // to decide whether the frame was committed, and most frames have no
-        // completion queue attached.
-        frame->tx_result(result);
-
-        auto q = frame->tx_completion_queue();
-        if (q) {
-            osMessagePut(q, reinterpret_cast<uint32_t>(frame), 0);
-        }
+        tnc::hdlc::finish_tx(frame, result);
     }
 
     void process_packet(tnc::hdlc::IoFrame*, FrameType type);

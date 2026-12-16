@@ -91,17 +91,26 @@ void request_settings_update()
 void request_stream_amplified_input_level()
 {
     bool post;
+    uint32_t token = 0;
     {
         auto x = taskENTER_CRITICAL_FROM_ISR();
         post = request_state.request_stream();
+        token = request_state.stream_token(STREAM_AMPLIFIED_INPUT_LEVEL);
         taskEXIT_CRITICAL_FROM_ISR(x);
     }
     if (!post) return;
-    if (!post_control_message(STREAM_AMPLIFIED_INPUT_LEVEL)) {
+    if (!post_control_message(token)) {
         auto x = taskENTER_CRITICAL_FROM_ISR();
         request_state.stream_post_failed();
         taskEXIT_CRITICAL_FROM_ISR(x);
     }
+}
+
+void note_stream_stop()
+{
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    request_state.note_stream_stop();
+    taskEXIT_CRITICAL_FROM_ISR(x);
 }
 
 bool audio_take_update_request()
@@ -123,21 +132,20 @@ void audio_begin_update_message()
     taskEXIT_CRITICAL_FROM_ISR(x);
 }
 
-bool audio_finish_update_pass()
+void audio_end_update_pass()
 {
-    bool again;
     auto x = taskENTER_CRITICAL_FROM_ISR();
-    again = request_state.finish_update_pass();
-    if (!again) request_state.end_update();
+    request_state.end_update();
     taskEXIT_CRITICAL_FROM_ISR(x);
-    return again;
 }
 
-void audio_run_update_loop()
+bool audio_should_start_update()
 {
-    do {
-        setAudioInputLevels();
-    } while (audio_finish_update_pass());
+    bool start;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    start = request_state.should_start_update();
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return start;
 }
 
 bool audio_take_pending_stream()
@@ -149,26 +157,31 @@ bool audio_take_pending_stream()
     return start;
 }
 
-bool audio_take_stream_message()
+bool audio_take_stream_message(uint32_t seq)
 {
     bool run;
     auto x = taskENTER_CRITICAL_FROM_ISR();
-    run = request_state.consume_stream_message();
+    run = request_state.consume_stream_message(seq);
     taskEXIT_CRITICAL_FROM_ISR(x);
     return run;
+}
+
+bool audio_defer_stream_message(uint32_t seq)
+{
+    bool deferred = false;
+    auto x = taskENTER_CRITICAL_FROM_ISR();
+    if (seq == request_state.stream_seq && request_state.stream_pending) {
+        request_state.stream_pending = false;
+        deferred = true;
+    }
+    taskEXIT_CRITICAL_FROM_ISR(x);
+    return deferred;
 }
 
 void audio_end_stream()
 {
     auto x = taskENTER_CRITICAL_FROM_ISR();
     request_state.end_stream();
-    taskEXIT_CRITICAL_FROM_ISR(x);
-}
-
-void audio_clear_stream_request()
-{
-    auto x = taskENTER_CRITICAL_FROM_ISR();
-    request_state.clear_stream_request();
     taskEXIT_CRITICAL_FROM_ISR(x);
 }
 
@@ -182,31 +195,36 @@ extern "C" void startAudioInputTask(void const*) {
 
     adcPool.init();
 
-    uint8_t adcState = mobilinkd::tnc::audio::IDLE;
-
     while (true) {
-        // Retry an update whose queue post failed because the queue was full.
-        if (audio_take_update_request()) {
-            ClockGuard opamp_guard(GatedClock::Opamp);
-            ClockGuard dac_guard(GatedClock::Dac1);
-            audio_run_update_loop();
-            continue;
+        // Drain queued commands before running coalesced retries, so a retry
+        // cannot jump ahead of an older barrier command.
+        osEvent event = osMessageGet(audioInputQueueHandle, 0);
+        if (event.status != osEventMessage) {
+            if (audio_take_update_request()) {
+                ClockGuard opamp_guard(GatedClock::Opamp);
+                ClockGuard dac_guard(GatedClock::Dac1);
+                setAudioInputLevels();
+                audio_end_update_pass();
+                continue;
+            }
+
+            if (audio_take_pending_stream()) {
+                ClockGuard opamp_guard(GatedClock::Opamp);
+                ClockGuard dac_guard(GatedClock::Dac1);
+                streamAmplifiedInputLevels();
+                audio_end_stream();
+                continue;
+            }
+
+            // Bounded wait: a coalesced request whose queue post failed is
+            // retried at the top of this loop instead of relying on a lost wake.
+            event = osMessageGet(audioInputQueueHandle, 10);
+            if (event.status != osEventMessage) continue;
         }
 
-        // Start a stream after its request/update completes, but only once
-        // queued commands have drained so existing command ordering is kept.
-        if (osMessagePeek(audioInputQueueHandle, 0).status != osEventMessage
-                && audio_take_pending_stream()) {
-            ClockGuard opamp_guard(GatedClock::Opamp);
-            ClockGuard dac_guard(GatedClock::Dac1);
-            streamAmplifiedInputLevels();
-            audio_end_stream();
-            continue;
-        }
-
-        osEvent event = osMessageGet(audioInputQueueHandle, osWaitForever);
-        if (event.status != osEventMessage) continue;
-        adcState = event.value.v;
+        const uint32_t raw = event.value.v;
+        const uint8_t adcState = raw & 0xFF;
+        const uint32_t token_seq = raw >> 8;
 
         const bool needs_analog_clocks = adcState != IDLE && adcState != STOPPED;
         ClockGuard opamp_guard(GatedClock::Opamp, needs_analog_clocks);
@@ -214,18 +232,20 @@ extern "C" void startAudioInputTask(void const*) {
 
         switch (adcState) {
         case STOPPED:
-            audio_clear_stream_request();
             TNC_DEBUG("STOPPED");
             // stop();
             break;
         case DEMODULATOR:
             INFO("DEMODULATOR");
-            audio_clear_stream_request();
             demodulatorTask();
             break;
         case STREAM_AMPLIFIED_INPUT_LEVEL:
             TNC_DEBUG("STREAM_AMPLIFIED_INPUT_LEVEL");
-            if (audio_take_stream_message()) {
+            if (audio_should_start_update()) {
+                // Settings changed while streaming: finish calibration before
+                // restarting so the stream runs with the latest settings.
+                audio_defer_stream_message(token_seq);
+            } else if (audio_take_stream_message(token_seq)) {
                 streamAmplifiedInputLevels();
                 audio_end_stream();
             }
@@ -263,10 +283,10 @@ extern "C" void startAudioInputTask(void const*) {
         case UPDATE_SETTINGS:
             TNC_DEBUG("UPDATE_SETTINGS");
             audio_begin_update_message();
-            audio_run_update_loop();
+            setAudioInputLevels();
+            audio_end_update_pass();
             break;
         case IDLE:
-            audio_clear_stream_request();
             INFO("IDLE");
             break;
         default:

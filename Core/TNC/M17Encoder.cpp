@@ -39,14 +39,29 @@ using mobilinkd::tnc::tx_aborted;
 void drain_m17_encoder_input_queue()
 {
     if (!m17EncoderInputQueueHandle) return;
+
+    // Keep frames admitted after the abort; only discard stale generations.
+    constexpr size_t QUEUE_DEPTH = 3;
+    tnc::hdlc::IoFrame* keep[QUEUE_DEPTH];
+    size_t kept = 0;
     while (true) {
         osEvent evt = osMessageGet(m17EncoderInputQueueHandle, 0);
         if (evt.status != osEventMessage) break;
         auto frame = static_cast<tnc::hdlc::IoFrame*>(evt.value.p);
-        if (frame) {
-            frame->tx_result(tnc::hdlc::TxResult::ABORTED);
+        if (!frame) continue;
+        if (tx_aborted(frame->tx_generation())) {
+            tnc::hdlc::finish_tx(frame, tnc::hdlc::TxResult::ABORTED);
+            tnc::hdlc::release(frame);
+        } else if (kept < QUEUE_DEPTH) {
+            keep[kept++] = frame;
+        } else {
+            tnc::hdlc::finish_tx(frame, tnc::hdlc::TxResult::ABORTED);
             tnc::hdlc::release(frame);
         }
+    }
+    for (size_t i = 0; i != kept; ++i) {
+        osMessagePut(m17EncoderInputQueueHandle,
+            reinterpret_cast<uint32_t>(keep[i]), 0);
     }
 }
 
@@ -111,7 +126,7 @@ void M17Encoder::run()
                 break;
             }
             auto frame = static_cast<IoFrame*>(evt.value.p);
-            frame_generation_ = tx_abort_generation();
+            frame_generation_ = frame->tx_generation();
             // Dispatch on the KISS ingress port (command byte high nibble),
             // not on source(): source() is the RF-origin flag / RX frame tag
             // and shares bits with RF_DATA.  A frame with no ingress port (off
@@ -257,7 +272,10 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
             {
                 if (!do_csma())     // Wait for channel to clear.
                 {
-                    notify_completion(frame, tnc::hdlc::TxResult::CSMA_TIMEOUT);
+                    notify_completion(frame,
+                        tx_aborted(frame_generation_)
+                            ? tnc::hdlc::TxResult::ABORTED
+                            : tnc::hdlc::TxResult::CSMA_TIMEOUT);
                     release(frame);
                     WARN("Could not send frame; channel busy.");
                     return;
@@ -391,6 +409,7 @@ static bool append(mobilinkd::tnc::hdlc::IoFrame* frame, const CONTAINER& c)
 // frame is released here and false is returned.
 bool M17Encoder::queue_air_frame(tnc::hdlc::IoFrame* frame, const char* what)
 {
+    frame->tx_generation(frame_generation_);
     if (tx_aborted(frame_generation_)) {
         tnc::hdlc::release(frame);
         WARN("M17 TX aborted before %s", what);
@@ -843,7 +862,7 @@ void M17Encoder::encoderTask(void const*)
             WARN("Bad frame size %u", frame->size());
         }
 
-        const uint32_t generation = tx_abort_generation();
+        const uint32_t generation = frame->tx_generation();
         modulator.begin_frame(generation);
         for (uint8_t c : *frame) {
             if (tx_aborted(generation)) break;

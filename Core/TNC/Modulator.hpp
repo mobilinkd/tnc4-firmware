@@ -129,6 +129,11 @@ struct Modulator
 
     virtual void abort() = 0;
 
+    // Bounded hardware stop usable from task or ISR context.  Invalidates the
+    // DAC/PTT state without touching queues or frame completion; queue cleanup
+    // is deferred to task context via abort() / drain_tx_queues().
+    virtual void inhibit() = 0;
+
     virtual float bits_per_ms() const = 0;
 
     virtual void start_loopback() {}
@@ -165,18 +170,24 @@ protected:
 
     void acquire_conversion_clocks()
     {
-        if (conversion_active_) return;
-        clock_acquire(GatedClock::Tim7);
-        clock_acquire(GatedClock::Dac1);
-        conversion_active_ = true;
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        if (!conversion_active_) {
+            clock_acquire(GatedClock::Tim7);
+            clock_acquire(GatedClock::Dac1);
+            conversion_active_ = true;
+        }
+        taskEXIT_CRITICAL_FROM_ISR(x);
     }
 
     void release_conversion_clocks()
     {
-        if (!conversion_active_) return;
-        conversion_active_ = false;
-        clock_release(GatedClock::Dac1);
-        clock_release(GatedClock::Tim7);
+        auto x = taskENTER_CRITICAL_FROM_ISR();
+        if (conversion_active_) {
+            conversion_active_ = false;
+            clock_release(GatedClock::Dac1);
+            clock_release(GatedClock::Tim7);
+        }
+        taskEXIT_CRITICAL_FROM_ISR(x);
     }
 
     /**

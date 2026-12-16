@@ -251,18 +251,21 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
         break;
     case hardware::SEND_MARK:
         TNC_DEBUG("SEND_MARK");
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         getAFSKTestTone().mark();
         break;
     case hardware::SEND_SPACE:
         TNC_DEBUG("SEND_SPACE");
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         getAFSKTestTone().space();
         break;
     case hardware::SEND_BOTH:
         TNC_DEBUG("SEND_BOTH");
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         getAFSKTestTone().both();
@@ -270,11 +273,13 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
     case hardware::STOP_TX:
         TNC_DEBUG("STOP_TX");
         getAFSKTestTone().stop();
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         break;
     case hardware::RESET:
         TNC_DEBUG("RESET");
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::DEMODULATOR,
             osWaitForever);
         break;
@@ -546,6 +551,7 @@ void Hardware::handle_request(hdlc::IoFrame* frame)
 #endif
         osMessagePut(audioInputQueueHandle, audio::POLL_TWIST_LEVEL,
             osWaitForever);
+        audio::note_stream_stop();
         osMessagePut(audioInputQueueHandle, audio::IDLE,
             osWaitForever);
         reply(hardware::GET_FIRMWARE_VERSION, (uint8_t*) FIRMWARE_VERSION,

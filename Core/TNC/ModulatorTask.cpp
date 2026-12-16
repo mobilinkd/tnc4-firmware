@@ -13,6 +13,8 @@
 #include "main.h"
 #include "Log.h"
 
+extern osMessageQId ioEventQueueHandle;
+
 namespace mobilinkd { namespace tnc {
 
 namespace {
@@ -34,14 +36,38 @@ void drain_tx_queues()
     // DAC bit queue contains uint8_t values, not frame pointers.
     while (osMessageGet(dacOutputQueueHandle, 0).status == osEventMessage) {}
 
+    // Keep control sentinels and frames admitted after the abort; release only
+    // stale generations so a late producer cannot have its fresh work dropped.
+    constexpr size_t HDLC_QUEUE_DEPTH = 8;
+    hdlc::IoFrame* keep[HDLC_QUEUE_DEPTH];
+    size_t kept = 0;
+    bool saw_reset = false;
     while (true) {
         osEvent evt = osMessageGet(hdlcOutputQueueHandle, 0);
         if (evt.status != osEventMessage) break;
         auto frame = reinterpret_cast<hdlc::IoFrame*>(evt.value.p);
-        if (frame) {
-            frame->tx_result(hdlc::TxResult::ABORTED);
+        if (frame == nullptr) {
+            saw_reset = true;
+            continue;
+        }
+        if (tx_aborted(frame->tx_generation())) {
+            hdlc::finish_tx(frame, hdlc::TxResult::ABORTED);
+            hdlc::release(frame);
+        } else if (kept < HDLC_QUEUE_DEPTH) {
+            keep[kept++] = frame;
+        } else {
+            // Queue cannot hold more than HDLC_QUEUE_DEPTH entries; defensive.
+            hdlc::finish_tx(frame, hdlc::TxResult::ABORTED);
             hdlc::release(frame);
         }
+    }
+    // Preserve the encoder reset sentinel (mode change) rather than dropping it.
+    if (saw_reset) {
+        osMessagePut(hdlcOutputQueueHandle, 0, osWaitForever);
+    }
+    for (size_t i = 0; i != kept; ++i) {
+        osMessagePut(hdlcOutputQueueHandle,
+            reinterpret_cast<uint32_t>(keep[i]), osWaitForever);
     }
 
     mobilinkd::drain_m17_encoder_input_queue();
@@ -75,7 +101,17 @@ extern "C" void HAL_DAC_ConvCpltCallbackCh1(DAC_HandleTypeDef*) {
 }
 
 extern "C" void HAL_DAC_DMAUnderrunCallbackCh1(DAC_HandleTypeDef*) {
-    modulator->abort();
+    // ISR-safe bounded stop: invalidate the frame generation and stop the
+    // hardware/PTT immediately.  Queue draining and frame completion are
+    // deferred to IOEventTask, where blocking/queue APIs are legal.
+    using namespace mobilinkd::tnc;
+    request_tx_abort();
+    if (modulator) {
+        modulator->inhibit();
+    }
+    if (ioEventQueueHandle) {
+        osMessagePut(ioEventQueueHandle, CMD_TX_ABORT, 0);
+    }
 }
 
 mobilinkd::tnc::Modulator& getModulator()

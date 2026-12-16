@@ -37,6 +37,14 @@ extern DMA_HandleTypeDef hdma_usart3_rx;
 
 extern DMA_HandleTypeDef hdma_usart3_tx;
 
+extern void tnc_enable_opamp_clock_raw(void);
+extern void tnc_enable_tim6_clock_raw(void);
+extern void tnc_enable_tim7_clock_raw(void);
+extern void tnc_enable_dac1_clock_raw(void);
+extern void tnc_disable_tim6_clock_raw(void);
+extern void tnc_disable_tim7_clock_raw(void);
+extern void tnc_disable_dac1_clock_raw(void);
+
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN TD */
 
@@ -442,7 +450,7 @@ void HAL_DAC_MspInit(DAC_HandleTypeDef* hdac)
 
   /* USER CODE END DAC1_MspInit 0 */
     /* Peripheral clock enable */
-    __HAL_RCC_DAC1_CLK_ENABLE();
+    tnc_enable_dac1_clock_raw();
 
     __HAL_RCC_GPIOA_CLK_ENABLE();
     /**DAC1 GPIO Configuration
@@ -494,7 +502,7 @@ void HAL_DAC_MspDeInit(DAC_HandleTypeDef* hdac)
 
   /* USER CODE END DAC1_MspDeInit 0 */
     /* Peripheral clock disable */
-    __HAL_RCC_DAC1_CLK_DISABLE();
+    tnc_disable_dac1_clock_raw();
 
     /**DAC1 GPIO Configuration
     PA4     ------> DAC1_OUT1
@@ -628,8 +636,6 @@ void HAL_I2C_MspDeInit(I2C_HandleTypeDef* hi2c)
 
 }
 
-static uint32_t HAL_RCC_OPAMP_CLK_ENABLED=0;
-
 /**
 * @brief OPAMP MSP Initialization
 * This function configures the hardware resources used in this example
@@ -644,11 +650,9 @@ void HAL_OPAMP_MspInit(OPAMP_HandleTypeDef* hopamp)
   /* USER CODE BEGIN OPAMP1_MspInit 0 */
 
   /* USER CODE END OPAMP1_MspInit 0 */
-    /* Peripheral clock enable */
-    HAL_RCC_OPAMP_CLK_ENABLED++;
-    if(HAL_RCC_OPAMP_CLK_ENABLED==1){
-      __HAL_RCC_OPAMP_CLK_ENABLE();
-    }
+    /* Peripheral clock enable.  Runtime ownership is tracked by ClockGate;
+       the MSP hook only needs to ensure the clock is on for this HAL call. */
+    tnc_enable_opamp_clock_raw();
 
     __HAL_RCC_GPIOA_CLK_ENABLE();
     /**OPAMP1 GPIO Configuration
@@ -669,11 +673,9 @@ void HAL_OPAMP_MspInit(OPAMP_HandleTypeDef* hopamp)
   /* USER CODE BEGIN OPAMP2_MspInit 0 */
 
   /* USER CODE END OPAMP2_MspInit 0 */
-    /* Peripheral clock enable */
-    HAL_RCC_OPAMP_CLK_ENABLED++;
-    if(HAL_RCC_OPAMP_CLK_ENABLED==1){
-      __HAL_RCC_OPAMP_CLK_ENABLE();
-    }
+    /* Peripheral clock enable.  Runtime ownership is tracked by ClockGate;
+       the MSP hook only needs to ensure the clock is on for this HAL call. */
+    tnc_enable_opamp_clock_raw();
 
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_GPIOB_CLK_ENABLE();
@@ -712,11 +714,8 @@ void HAL_OPAMP_MspDeInit(OPAMP_HandleTypeDef* hopamp)
   /* USER CODE BEGIN OPAMP1_MspDeInit 0 */
 
   /* USER CODE END OPAMP1_MspDeInit 0 */
-    /* Peripheral clock disable */
-    HAL_RCC_OPAMP_CLK_ENABLED--;
-    if(HAL_RCC_OPAMP_CLK_ENABLED==0){
-      __HAL_RCC_OPAMP_CLK_DISABLE();
-    }
+    /* The OPAMP clock is owned by ClockGate; runtime de-init must not gate it
+       while a ClockGuard still holds an active owner. */
 
     /**OPAMP1 GPIO Configuration
     PA0     ------> OPAMP1_VINP
@@ -733,11 +732,8 @@ void HAL_OPAMP_MspDeInit(OPAMP_HandleTypeDef* hopamp)
   /* USER CODE BEGIN OPAMP2_MspDeInit 0 */
 
   /* USER CODE END OPAMP2_MspDeInit 0 */
-    /* Peripheral clock disable */
-    HAL_RCC_OPAMP_CLK_ENABLED--;
-    if(HAL_RCC_OPAMP_CLK_ENABLED==0){
-      __HAL_RCC_OPAMP_CLK_DISABLE();
-    }
+    /* The OPAMP clock is owned by ClockGate; runtime de-init must not gate it
+       while a ClockGuard still holds an active owner. */
 
     /**OPAMP2 GPIO Configuration
     PA6     ------> OPAMP2_VINP
@@ -894,7 +890,7 @@ void HAL_TIM_Base_MspInit(TIM_HandleTypeDef* htim_base)
 
   /* USER CODE END TIM6_MspInit 0 */
     /* Peripheral clock enable */
-    __HAL_RCC_TIM6_CLK_ENABLE();
+    tnc_enable_tim6_clock_raw();
   /* USER CODE BEGIN TIM6_MspInit 1 */
 
   /* USER CODE END TIM6_MspInit 1 */
@@ -905,7 +901,7 @@ void HAL_TIM_Base_MspInit(TIM_HandleTypeDef* htim_base)
 
   /* USER CODE END TIM7_MspInit 0 */
     /* Peripheral clock enable */
-    __HAL_RCC_TIM7_CLK_ENABLE();
+    tnc_enable_tim7_clock_raw();
   /* USER CODE BEGIN TIM7_MspInit 1 */
 
   /* USER CODE END TIM7_MspInit 1 */
@@ -980,7 +976,7 @@ void HAL_TIM_Base_MspDeInit(TIM_HandleTypeDef* htim_base)
 
   /* USER CODE END TIM6_MspDeInit 0 */
     /* Peripheral clock disable */
-    __HAL_RCC_TIM6_CLK_DISABLE();
+    tnc_disable_tim6_clock_raw();
   /* USER CODE BEGIN TIM6_MspDeInit 1 */
 
   /* USER CODE END TIM6_MspDeInit 1 */
@@ -991,7 +987,7 @@ void HAL_TIM_Base_MspDeInit(TIM_HandleTypeDef* htim_base)
 
   /* USER CODE END TIM7_MspDeInit 0 */
     /* Peripheral clock disable */
-    __HAL_RCC_TIM7_CLK_DISABLE();
+    tnc_disable_tim7_clock_raw();
   /* USER CODE BEGIN TIM7_MspDeInit 1 */
 
   /* USER CODE END TIM7_MspDeInit 1 */
