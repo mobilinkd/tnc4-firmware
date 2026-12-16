@@ -112,7 +112,7 @@ struct AFSKModulator : Modulator
 
     void set_twist(uint8_t twist) {twist_ = twist;}
 
-    void send(uint8_t bit) override
+    void send_impl(uint8_t bit) override
     {
         switch (running_) {
         case -1:
@@ -130,12 +130,12 @@ struct AFSKModulator : Modulator
             start_conversion();
             break;
         case 1:
-            osMessagePut(dacOutputQueueHandle_, bit, osWaitForever);
+            put_dac_value(bit);
             break;
         }
     }
 
-    void tone(uint16_t freq) override {}
+    void tone_impl(uint16_t freq) override {}
 
     void fill(uint16_t* buffer, bool bit)
     {
@@ -210,6 +210,7 @@ struct AFSKModulator : Modulator
 
     void abort() override
     {
+        request_tx_abort();
         running_ = -1;
         stop_conversion();
         ptt_->off();
@@ -218,8 +219,7 @@ struct AFSKModulator : Modulator
             HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
 
-        // Drain the queue.
-        while (osMessageGet(dacOutputQueueHandle_, 0).status == osEventMessage);
+        drain_tx_queues();
    }
 
    float bits_per_ms() const override

@@ -53,6 +53,9 @@ struct Encoder : public ::mobilinkd::Encoder
     Modulator* modulator_;
     volatile bool running_;
     bool send_delay_;   // Avoid sending the preamble for back-to-back frames.
+    uint32_t frame_generation_{0};
+
+    bool aborted() const { return tx_aborted(frame_generation_); }
 
     Encoder(osMessageQId input)
     : tx_delay_(kiss::settings().txdelay), tx_tail_(kiss::settings().txtail)
@@ -82,13 +85,15 @@ struct Encoder : public ::mobilinkd::Encoder
                 // See if we have back-to-back frames.
                 evt = osMessagePeek(input_, 0);
                 if (evt.status != osEventMessage) {
-                    send_raw(IDLE);
-                    send_raw(IDLE);
-                    send_delay_ = true;
-                    if (!duplex_) {
-                      osMessagePut(audioInputQueueHandle, audio::DEMODULATOR,
-                        osWaitForever);
+                    if (!aborted()) {
+                        send_raw(IDLE);
+                        send_raw(IDLE);
+                        if (!duplex_) {
+                          osMessagePut(audioInputQueueHandle, audio::DEMODULATOR,
+                            osWaitForever);
+                        }
                     }
+                    send_delay_ = true;
                 }
             }
         }
@@ -159,6 +164,8 @@ struct Encoder : public ::mobilinkd::Encoder
         // Wait until we can transmit.  If we cannot transmit for 10s
         // drop the frame.
 
+        if (aborted()) return false;
+
         if (!dcd()) {
             // Channel is clear... send now.
             return true;
@@ -174,6 +181,7 @@ struct Encoder : public ::mobilinkd::Encoder
         uint16_t counter = 0;
         while (counter < 1000) {
             osDelay(slot * 10);    // Minimum delay is one slot.
+            if (aborted()) return false;
             counter += slot;
 
             if (rng_() < p_persist_) {
@@ -205,11 +213,21 @@ struct Encoder : public ::mobilinkd::Encoder
      * @param frame
      */
     void process(IoFrame* frame) {
+        frame_generation_ = tx_abort_generation();
+        modulator_->begin_frame(frame_generation_);
         ones_ = 0;      // Reset the ones count for each frame.
 
         if (!frame->add_fcs()) {
             // Frame is unrecoverable (possibly half-written FCS):
             // discard it before touching the modulator.
+            send_delay_ = true;
+            notify_completion(frame, TxResult::ABORTED);
+            release(frame);
+            return;
+        }
+
+        if (aborted()) {
+            send_delay_ = true;
             notify_completion(frame, TxResult::ABORTED);
             release(frame);
             return;
@@ -217,7 +235,15 @@ struct Encoder : public ::mobilinkd::Encoder
 
         if (send_delay_) {
             if (not do_csma()) {
-                notify_completion(frame, TxResult::CSMA_TIMEOUT);
+                send_delay_ = true;
+                notify_completion(frame, aborted() ? TxResult::ABORTED
+                                                   : TxResult::CSMA_TIMEOUT);
+                release(frame);
+                return;
+            }
+            if (aborted()) {
+                send_delay_ = true;
+                notify_completion(frame, TxResult::ABORTED);
                 release(frame);
                 return;
             }
@@ -230,13 +256,25 @@ struct Encoder : public ::mobilinkd::Encoder
             send_raw(FLAG);
         }
 
-        for (auto c : *frame) send(c);
-        send_tail();                                  // closing flag
-        // Order matters for ACK mode: release() is the choke point that posts
-        // a host acknowledgement, and the ACK promises the frame is committed
-        // to the transmitter.  Releasing before the closing flag was queued
-        // would let the ACK fire while the frame was still incomplete on air.
-        notify_completion(frame, TxResult::SENT);
+        if (!aborted()) {
+            for (auto c : *frame) {
+                send(c);
+                if (aborted()) break;
+            }
+            if (!aborted()) send_tail();              // closing flag
+        }
+
+        if (aborted()) {
+            send_delay_ = true;
+            state_ = state_type::STATE_IDLE;
+            notify_completion(frame, TxResult::ABORTED);
+        } else {
+            // Order matters for ACK mode: release() is the choke point that posts
+            // a host acknowledgement, and the ACK promises the frame is committed
+            // to the transmitter.  Releasing before the closing flag was queued
+            // would let the ACK fire while the frame was still incomplete on air.
+            notify_completion(frame, TxResult::SENT);
+        }
         release(frame);
     }
 
@@ -258,8 +296,10 @@ struct Encoder : public ::mobilinkd::Encoder
 
         INFO("Sending %u IDLE bytes", tmp);
         for (size_t i = 0; i != tmp; i++) {
+            if (aborted()) return;
             send_raw(IDLE);
         }
+        if (aborted()) return;
         send_raw(FLAG);
     }
 
@@ -278,6 +318,7 @@ struct Encoder : public ::mobilinkd::Encoder
     // No bit stuffing for PREAMBLE and TAIL
     void send_raw(uint8_t byte) {
         for (size_t i = 0; i != 8; i++) {
+            if (aborted()) return;
             uint8_t bit = byte & 1;
             modulator_->send(nrzi_.encode(bit));
             byte >>= 1;
@@ -286,8 +327,10 @@ struct Encoder : public ::mobilinkd::Encoder
 
     void send(uint8_t byte) {
         for (size_t i = 0; i != 8; i++) {
+            if (aborted()) return;
             uint8_t bit = byte & 1;
             modulator_->send(nrzi_.encode(bit));
+            if (aborted()) return;
             if (bit) {
                 ++ones_;
                 if (ones_ == 5) {

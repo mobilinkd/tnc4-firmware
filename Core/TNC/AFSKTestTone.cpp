@@ -53,6 +53,7 @@ AFSKTestTone::AFSKTestTone()
 void AFSKTestTone::transmit(State prev)
 {
     if (prev == State::NONE) {
+      getModulator().begin_frame(tx_abort_generation());
       osThreadResume(testToneTask_);
     }
 }

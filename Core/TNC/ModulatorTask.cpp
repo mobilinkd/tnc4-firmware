@@ -9,8 +9,45 @@
 #include "Fsk9600Modulator.hpp"
 #include "AFSKModulator.hpp"
 #include "KissHardware.hpp"
+#include "TxAbortState.hpp"
 #include "main.h"
 #include "Log.h"
+
+namespace mobilinkd { namespace tnc {
+
+namespace {
+TxAbortState tx_abort_state;
+} // namespace
+
+uint32_t tx_abort_generation()
+{
+    return tx_abort_state.current();
+}
+
+void request_tx_abort()
+{
+    tx_abort_state.abort();
+}
+
+void drain_tx_queues()
+{
+    // DAC bit queue contains uint8_t values, not frame pointers.
+    while (osMessageGet(dacOutputQueueHandle, 0).status == osEventMessage) {}
+
+    while (true) {
+        osEvent evt = osMessageGet(hdlcOutputQueueHandle, 0);
+        if (evt.status != osEventMessage) break;
+        auto frame = reinterpret_cast<hdlc::IoFrame*>(evt.value.p);
+        if (frame) {
+            frame->tx_result(hdlc::TxResult::ABORTED);
+            hdlc::release(frame);
+        }
+    }
+
+    mobilinkd::drain_m17_encoder_input_queue();
+}
+
+}} // mobilinkd::tnc
 
 mobilinkd::tnc::SimplexPTT simplexPtt;
 mobilinkd::tnc::MultiplexPTT multiplexPtt;

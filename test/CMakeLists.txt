@@ -67,3 +67,14 @@ target_compile_features(audio_request_state_test PRIVATE cxx_std_17)
 target_compile_options(audio_request_state_test PRIVATE -Wall -Wextra)
 
 add_test(NAME audio_request_state COMMAND audio_request_state_test)
+
+add_executable(tx_abort_state_test tx_abort_state_test.cpp)
+
+target_include_directories(tx_abort_state_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Core/TNC
+)
+
+target_compile_features(tx_abort_state_test PRIVATE cxx_std_17)
+target_compile_options(tx_abort_state_test PRIVATE -Wall -Wextra)
+
+add_test(NAME tx_abort_state COMMAND tx_abort_state_test)

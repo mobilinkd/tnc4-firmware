@@ -13,7 +13,6 @@
 #include "AudioInput.hpp"
 
 #include "stm32l4xx_hal.h"
-
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -33,6 +32,23 @@ extern IWDG_HandleTypeDef hiwdg;
 
 namespace mobilinkd
 {
+
+using mobilinkd::tnc::tx_abort_generation;
+using mobilinkd::tnc::tx_aborted;
+
+void drain_m17_encoder_input_queue()
+{
+    if (!m17EncoderInputQueueHandle) return;
+    while (true) {
+        osEvent evt = osMessageGet(m17EncoderInputQueueHandle, 0);
+        if (evt.status != osEventMessage) break;
+        auto frame = static_cast<tnc::hdlc::IoFrame*>(evt.value.p);
+        if (frame) {
+            frame->tx_result(tnc::hdlc::TxResult::ABORTED);
+            tnc::hdlc::release(frame);
+        }
+    }
+}
 
 constexpr int8_t bits_to_symbol(uint8_t bits)
 {
@@ -95,6 +111,7 @@ void M17Encoder::run()
                 break;
             }
             auto frame = static_cast<IoFrame*>(evt.value.p);
+            frame_generation_ = tx_abort_generation();
             // Dispatch on the KISS ingress port (command byte high nibble),
             // not on source(): source() is the RF-origin flag / RX frame tag
             // and shares bits with RF_DATA.  A frame with no ingress port (off
@@ -146,7 +163,20 @@ void M17Encoder::run()
                 release(frame);
             }
 
+            if (tx_aborted(frame_generation_)) {
+                state = State::IDLE;
+                back2back = false;
+                delay_ms = 0;
+                continue;
+            }
+
             evt = osMessagePeek(input_queue, delay_ms);
+            if (tx_aborted(frame_generation_)) {
+                state = State::IDLE;
+                back2back = false;
+                delay_ms = 0;
+                continue;
+            }
             // auto num_msgs = osMessageWaiting(input_queue);
             back2back = (evt.status == osEventMessage);
             if (!back2back)
@@ -191,6 +221,12 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
 {
     using namespace mobilinkd::tnc::kiss;
     using tnc::hdlc::release;
+
+    if (tx_aborted(frame_generation_)) {
+        notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
+        release(frame);
+        return;
+    }
 
     // Spec 2.9: an optional 30-byte LSF followed by up to 823 bytes of packet
     // data, in at most 33 packet frames.  Anything outside that range cannot be
@@ -252,7 +288,9 @@ void M17Encoder::process_packet(tnc::hdlc::IoFrame* frame, FrameType type)
         ERROR("M17 encoder bad state");
         ok = false;
     }
-    notify_completion(frame, ok ? tnc::hdlc::TxResult::SENT : tnc::hdlc::TxResult::ABORTED);
+    bool aborted = tx_aborted(frame_generation_);
+    notify_completion(frame, (ok && !aborted) ? tnc::hdlc::TxResult::SENT
+                                               : tnc::hdlc::TxResult::ABORTED);
     release(frame);
 }
 
@@ -260,6 +298,12 @@ bool M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
 {
     using namespace mobilinkd::tnc::kiss;
     using tnc::hdlc::release;
+
+    if (tx_aborted(frame_generation_)) {
+        notify_completion(frame, tnc::hdlc::TxResult::ABORTED);
+        release(frame);
+        return false;
+    }
 
     switch (state)
     {
@@ -274,11 +318,12 @@ bool M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
             // host frame.  Enter ACTIVE only when the LSF made it out; the old
             // order reported SENT before the LSF was even attempted.
             bool ok = send_link_setup();
-            notify_completion(frame, ok ? tnc::hdlc::TxResult::SENT
-                                        : tnc::hdlc::TxResult::ABORTED);
+            bool aborted = tx_aborted(frame_generation_);
+            notify_completion(frame, (ok && !aborted) ? tnc::hdlc::TxResult::SENT
+                                                      : tnc::hdlc::TxResult::ABORTED);
             release(frame);
-            if (ok) state = State::ACTIVE;
-            return ok;
+            if (ok && !aborted) state = State::ACTIVE;
+            return ok && !aborted;
         } else {
             WARN("Unexpected LSF frame size = %u", frame->size());
             // Dropped, not transmitted: report it so an ACK-mode host is not
@@ -306,10 +351,11 @@ bool M17Encoder::process_stream(tnc::hdlc::IoFrame* frame, FrameType type)
                 WARN("Unexpected AUDIO frame size = %u", frame->size());
                 ok = false;
             }
-            notify_completion(frame, ok ? tnc::hdlc::TxResult::SENT
-                                        : tnc::hdlc::TxResult::ABORTED);
+            bool aborted = tx_aborted(frame_generation_);
+            notify_completion(frame, (ok && !aborted) ? tnc::hdlc::TxResult::SENT
+                                                      : tnc::hdlc::TxResult::ABORTED);
             release(frame);
-            return ok;
+            return ok && !aborted;
         }
     case State::INACTIVE:
         // The encoder is stopping; the frame will never be transmitted.
@@ -343,8 +389,13 @@ static bool append(mobilinkd::tnc::hdlc::IoFrame* frame, const CONTAINER& c)
 
 // Queue an internal air frame to the encoder task.  On failure the
 // frame is released here and false is returned.
-static bool queue_air_frame(mobilinkd::tnc::hdlc::IoFrame* frame, const char* what)
+bool M17Encoder::queue_air_frame(tnc::hdlc::IoFrame* frame, const char* what)
 {
+    if (tx_aborted(frame_generation_)) {
+        tnc::hdlc::release(frame);
+        WARN("M17 TX aborted before %s", what);
+        return false;
+    }
     auto status = osMessagePut(
         m17EncoderInputQueueHandle,
         reinterpret_cast<uint32_t>(frame),
@@ -353,6 +404,10 @@ static bool queue_air_frame(mobilinkd::tnc::hdlc::IoFrame* frame, const char* wh
     {
         tnc::hdlc::release(frame);
         WARN("M17 failed to send %s", what);
+        return false;
+    }
+    if (tx_aborted(frame_generation_)) {
+        drain_m17_encoder_input_queue();
         return false;
     }
     return true;
@@ -692,6 +747,8 @@ bool M17Encoder::do_csma() {
     // Wait until we can transmit.  If we cannot transmit for 10s
     // drop the frame.
 
+    if (tx_aborted(frame_generation_)) return false;
+
     if (!dcd()) {
         // Channel is clear... send now.
         return true;
@@ -702,6 +759,7 @@ bool M17Encoder::do_csma() {
     while (counter < 1000)
     {
         osDelay(40);    // Slot time for M17 is fixed at 40ms.
+        if (tx_aborted(frame_generation_)) return false;
 
         if ((counter & 3) == 0)
         {
@@ -785,7 +843,12 @@ void M17Encoder::encoderTask(void const*)
             WARN("Bad frame size %u", frame->size());
         }
 
-        for (uint8_t c : *frame) modulator.send(c); // This takes ~40ms.
+        const uint32_t generation = tx_abort_generation();
+        modulator.begin_frame(generation);
+        for (uint8_t c : *frame) {
+            if (tx_aborted(generation)) break;
+            modulator.send(c); // This takes ~40ms.
+        }
 
         release(frame);
     }

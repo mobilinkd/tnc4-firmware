@@ -105,9 +105,11 @@ struct M17Modulator : Modulator
 
     PTT* get_ptt() const { return ptt_; }
 
-    void send(uint8_t bits) override
+    void send_impl(uint8_t bits) override
     {
         uint16_t txdelay = 0;
+
+        if (frame_aborted()) return;
 
         switch (state)
         {
@@ -125,17 +127,25 @@ struct M17Modulator : Modulator
         case State::STARTING:
             osMessagePut(audioInputQueueHandle, tnc::audio::IDLE,
               osWaitForever);
+            if (frame_aborted()) return;
             start_conversion();
             ptt_->on();
-            while (delay_count < txdelay) osThreadYield();
+            while (delay_count < txdelay) {
+                if (frame_aborted()) return;
+                osThreadYield();
+            }
             stop_count = FLUSH_LEN;
-            osMessagePut(dacOutputQueueHandle_, bits, osWaitForever);
-            state = State::RUNNING;
+            if (put_dac_value(bits)) state = State::RUNNING;
             break;
         case State::RUNNING:
-            osMessagePut(dacOutputQueueHandle_, bits, osWaitForever);
+            put_dac_value(bits);
             break;
         }
+    }
+
+    void tone_impl(uint16_t) override
+    {
+        send_tone = true;
     }
 
     constexpr std::array<float, 48> make_1000hz_tone()
@@ -145,11 +155,6 @@ struct M17Modulator : Modulator
             result[i] = std::sin(M_PI * i * 2.0 / result.size()) * 3;
         }
         return result;
-    }
-
-    void tone(uint16_t) override
-    {
-        send_tone = true;
     }
 
     // DAC DMA interrupt functions.
@@ -242,6 +247,7 @@ struct M17Modulator : Modulator
 
     void abort() override
     {
+        request_tx_abort();
         state = State::STOPPED;
         send_tone = false;
         stop_conversion();
@@ -249,8 +255,7 @@ struct M17Modulator : Modulator
 #if defined(KISS_LOGGING) && defined(HAVE_LSCO)
             HAL_RCCEx_EnableLSCO(RCC_LSCOSOURCE_LSE);
 #endif
-        // Drain the queue.
-        while (osMessageGet(dacOutputQueueHandle_, 0).status == osEventMessage);
+        drain_tx_queues();
     }
 
     float bits_per_ms() const override

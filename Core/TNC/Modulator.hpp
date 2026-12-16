@@ -19,6 +19,21 @@ extern DAC_HandleTypeDef hdac1;
 
 namespace mobilinkd { namespace tnc {
 
+// Monotonic transmit aborts.  An encoder records the current generation when
+// it starts a frame; abort() increments the generation, invalidating every
+// frame that was already in flight.  Frames queued after the abort get the new
+// generation and transmit normally.
+uint32_t tx_abort_generation();
+void request_tx_abort();
+inline bool tx_aborted(uint32_t generation)
+{
+    return tx_abort_generation() != generation;
+}
+
+// Drain every pending TX queue: DAC bit queue, host frame queue, and the M17
+// air-frame queue.  Queued frames are released with TxResult::ABORTED.
+void drain_tx_queues();
+
 /**
  * The modulator has three distinct interfaces.  The configuration interface
  * which is used to initialize the modulator, the bit sending interface used
@@ -56,13 +71,33 @@ struct Modulator
     virtual PTT* get_ptt() const = 0;
 
     /**
+     * Select the abort generation for a new frame.  A frame is aborted as soon
+     * as tx_abort_generation() changes from the value passed here.
+     */
+    void begin_frame(uint32_t generation)
+    {
+        frame_generation_ = generation;
+    }
+
+    bool frame_aborted() const
+    {
+        return tx_aborted(frame_generation_);
+    }
+
+    /**
      * Send a single bit.
      *
      * @param bit
      */
-    virtual void send(uint8_t symbol) = 0;
+    void send(uint8_t symbol)
+    {
+        if (!frame_aborted()) send_impl(symbol);
+    }
 
-    virtual void tone(uint16_t freq) = 0;
+    void tone(uint16_t freq)
+    {
+        if (!frame_aborted()) tone_impl(freq);
+    }
 
     /// The next three functions are called by the DAC DMA interrupt handler.
 
@@ -102,7 +137,31 @@ struct Modulator
 
 protected:
 
+    virtual void send_impl(uint8_t symbol) = 0;
+    virtual void tone_impl(uint16_t freq) = 0;
+
+    uint32_t frame_generation_{0};
     bool conversion_active_{false};
+
+    static void drain_dac_bits()
+    {
+        while (osMessageGet(dacOutputQueueHandle, 0).status == osEventMessage) {}
+    }
+
+    bool put_dac_value(uint32_t value)
+    {
+        if (frame_aborted()) return false;
+        if (osMessagePut(dacOutputQueueHandle, value, osWaitForever) != osOK) {
+            return false;
+        }
+        if (frame_aborted()) {
+            // The abort drained the queue while this send was blocked; make
+            // sure the value that woke us does not remain as a stale bit.
+            drain_dac_bits();
+            return false;
+        }
+        return true;
+    }
 
     void acquire_conversion_clocks()
     {
